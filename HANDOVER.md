@@ -13,7 +13,8 @@ verified by CI. **Not merged into `main` and not deployed.**
 | Pull request | #1 |
 | Foundation commit | `ca20119a3c23ba87acca1115d2b35a9c727e1c22` |
 | Handover commit | `f1f4f2a` |
-| Branch head (CI green) | `84e9337` |
+| Remediation commits | `b240b24`, `6e427c9`, `80e1622` |
+| Code head verified by CI | `80e1622` (run `48918631433`) |
 | Starting point | Empty directory; the repository later received the contract document on `main` |
 
 The available credential could not create an organisation repository
@@ -53,7 +54,8 @@ planning boundary it is; do not infer a burn rate from an unmeasured session.
 
 ## 4. Database
 
-- PostgreSQL; one migration: `prisma/migrations/20261212000000_init/migration.sql`
+- PostgreSQL; migrations: `20261212000000_init` and `20261212010000_stock_movement_division`
+  (nullable `StockMovement.divisionId`, index and foreign key; non-destructive)
 - 45 tables, all used by a defined workflow
 - Verified on PostgreSQL 17 locally; CI pins PostgreSQL 16
 - `prisma migrate deploy` applies cleanly; `prisma migrate reset` is used only by the test harness
@@ -176,3 +178,38 @@ off the application server. The scripts are not yet scheduled.
    payment and mark the delivery as delivered.
 6. If water or power fails, record it under **Operations → Aquaculture → Report an incident**. It
    stays on the home screen until someone writes what was done to fix it.
+
+## 13. PR #1 remediation (2026-12-12)
+
+Four review findings were corrected on the same branch. No merge or deployment occurred.
+
+- **Backup completeness.** `scripts/backup.sh` now produces one set with `database.dump`,
+  `media.tar.gz`, `metadata.json` and `checksums.sha256`; it fails and removes a partial set if
+  either the dump or the media archive fails. `scripts/restore.sh` verifies every checksum, the
+  metadata format, the dump's readability and the media archive before any destructive command,
+  restores the database in a single transaction, and restores the media directory with the old
+  one kept aside. Both scripts require matching PostgreSQL client/server major versions and fail
+  closed otherwise.
+- **Restore guardrails.** Missing components, missing or mismatched checksums, corrupt dumps,
+  a wrong typed target confirmation and an automated restore without `RESTORE_ALLOW_NON_PROD=1`
+  are all rejected before `pg_restore` runs. Automated restores are limited to database names
+  ending in `_test`, `_restore`, `_scratch` or `_drill`. Passwords are never printed.
+- **Atomic audit.** `withAudit` runs the business mutation and its audit insert in one Prisma
+  transaction, and existing serializable transactions now insert the audit before returning.
+  Covered operations: finance category/transaction/review/reversal; daily report submit/review,
+  task create/complete; asset create/update/verify/agreement; supplier, ingredient, ingredient
+  stock, recipe, batch create/complete; customer, product, order, payment, fulfilment, delivery,
+  cancellation; animal create/update/health/movement/breeding/litter/group; aquaculture unit,
+  cycle, cohort, observation, mortality, incident open/update; division, location, user and
+  division-access changes; media upload (file removed if the transaction fails).
+- **Feed division access.** `listIngredients`, `listFinishedGoods`, `listStockMovements` and
+  `listSuppliers` enforce division access server-side. Ingredient balances are computed only
+  from visible movements; movements without a division are resolved through their finished
+  good, so indirect records cannot leak another division. Organisation-wide suppliers and unused
+  ingredient master data stay visible. Stock receipts, batch consumption and sales now record
+  their division.
+
+Evidence: `npm test` locally passed 5 unit, 6 atomicity, 11 end-to-end and 9 backup scenarios.
+CI run `48918631433` passed typecheck, build, unit, atomicity, end-to-end and backup steps on
+PostgreSQL 16. The three commits exist because two CI-only portability fixes followed the
+remediation commit; history was not amended or force-pushed.
