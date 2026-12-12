@@ -1,0 +1,932 @@
+// Rhema Farm OS — bounded MVP data model.
+// Logical entities only: every table below is used by a defined workflow.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  EXECUTIVE
+  OPERATIONS_MANAGER
+  MARKETING
+}
+
+enum AccessLevel {
+  READ
+  WRITE
+  MANAGE
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  DISPUTED
+}
+
+enum OwnerType {
+  COMPANY
+  INDIVIDUAL
+  FAMILY
+  CHURCH
+  SHARED
+  RENTAL
+  UNKNOWN
+}
+
+enum Species {
+  RABBIT
+  DOG
+  FISH
+  POULTRY
+  OTHER
+}
+
+enum Sex {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum AnimalStatus {
+  AVAILABLE
+  RESERVED
+  BREEDING
+  GROWER
+  SOLD
+  DECEASED
+  QUARANTINE
+}
+
+enum HealthEventType {
+  VACCINATION
+  TREATMENT
+  CHECKUP
+  ILLNESS
+  INJURY
+  DEWORMING
+  OTHER
+}
+
+enum BreedingStatus {
+  PLANNED
+  MATED
+  PREGNANT
+  BORN
+  FAILED
+}
+
+enum AquaUnitType {
+  TANK
+  POND
+  HATCHERY
+}
+
+enum CycleStatus {
+  PLANNED
+  ACTIVE
+  COMPLETED
+  ABORTED
+}
+
+enum ObservationKind {
+  WATER_CHECK
+  PUMP_CHECK
+  FEEDING
+  GROWTH
+  GRADING
+  OTHER
+}
+
+enum IncidentType {
+  WATER_OUTAGE
+  POWER_OUTAGE
+  PUMP_FAILURE
+  WATER_QUALITY
+  DISEASE
+  EQUIPMENT
+  OTHER
+}
+
+enum IncidentStatus {
+  OPEN
+  MONITORING
+  RESOLVED
+}
+
+enum StockMovementKind {
+  INGREDIENT_IN
+  INGREDIENT_OUT
+  FINISHED_IN
+  FINISHED_OUT
+  ADJUSTMENT
+}
+
+enum BatchStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum QualityResult {
+  PASS
+  CONDITIONAL
+  FAIL
+}
+
+enum OrderStatus {
+  ENQUIRY
+  RESERVATION
+  CONFIRMED
+  PARTIALLY_PAID
+  PAID
+  FULFILLED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  TRANSFER
+  POS
+  CHEQUE
+  OTHER
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum ReviewStatus {
+  RECORDED
+  VERIFIED
+  DISPUTED
+}
+
+enum ReportStatus {
+  SUBMITTED
+  REVIEWED
+}
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum MediaKind {
+  PHOTO
+  DOCUMENT
+}
+
+enum DeliveryStatus {
+  PENDING
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+}
+
+enum ProductCategory {
+  LIVE_ANIMAL
+  FEED
+  PRODUCE
+  SERVICE
+  OTHER
+}
+
+model Organisation {
+  id        String     @id @default(cuid())
+  name      String
+  currency  String     @default("NGN")
+  createdAt DateTime   @default(now())
+  divisions Division[]
+  users     User[]
+}
+
+model Division {
+  id          String           @id @default(cuid())
+  orgId       String
+  org         Organisation     @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  name        String
+  code        String
+  description String?
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  locations   Location[]
+  accesses    DivisionAccess[]
+  assets      Asset[]
+  animals     Animal[]
+  groups      AnimalGroup[]
+  breeding    BreedingEvent[]
+  litters     Litter[]
+  aquaUnits   AquacultureUnit[]
+  batches     ProductionBatch[]
+  products    Product[]
+  orders      Order[]
+  transactions Transaction[]
+  reports     DailyReport[]
+  tasks       Task[]
+  media       Media[]
+
+  @@unique([orgId, code])
+}
+
+model Location {
+  id         String   @id @default(cuid())
+  divisionId String
+  division   Division @relation(fields: [divisionId], references: [id], onDelete: Cascade)
+  name       String
+  kind       String   @default("FARM")
+  notes      String?
+  createdAt  DateTime @default(now())
+  assets     Asset[]
+  animals    Animal[]
+  groups     AnimalGroup[]
+  units      AquacultureUnit[]
+  reports    DailyReport[]
+
+  @@unique([divisionId, name])
+}
+
+model User {
+  id               String           @id @default(cuid())
+  orgId            String
+  org              Organisation     @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  name             String
+  email            String           @unique
+  passwordHash     String
+  role             Role
+  isActive         Boolean          @default(true)
+  canAccessRecipes Boolean          @default(false)
+  canAccessFinance Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  divisionAccess   DivisionAccess[]
+  reports          DailyReport[]
+  auditEvents      AuditEvent[]
+  batches          ProductionBatch[]
+  transactions     Transaction[]
+  media            Media[]
+}
+
+model DivisionAccess {
+  id         String      @id @default(cuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  divisionId String
+  division   Division    @relation(fields: [divisionId], references: [id], onDelete: Cascade)
+  level      AccessLevel @default(READ)
+  createdAt  DateTime    @default(now())
+
+  @@unique([userId, divisionId])
+}
+
+model Asset {
+  id                 String             @id @default(cuid())
+  divisionId         String?
+  division           Division?          @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  locationId         String?
+  location           Location?          @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  name               String
+  category           String
+  identifier         String?
+  ownerType          OwnerType          @default(UNKNOWN)
+  ownerName          String?
+  custodianName      String?
+  useAuthority       String?
+  ownershipEvidence  String?
+  verificationStatus VerificationStatus @default(PENDING)
+  notes              String?
+  createdById        String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  agreements         AssetUseAgreement[]
+
+  @@index([divisionId])
+}
+
+model AssetUseAgreement {
+  id          String   @id @default(cuid())
+  assetId     String
+  asset       Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  counterparty String
+  terms       String?
+  startsOn    DateTime?
+  endsOn      DateTime?
+  status      String   @default("ACTIVE")
+  createdAt   DateTime @default(now())
+}
+
+model Media {
+  id          String        @id @default(cuid())
+  filename    String
+  mimeType    String
+  size        Int
+  storageKey  String        @unique
+  kind        MediaKind     @default(PHOTO)
+  divisionId  String?
+  division    Division?     @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  uploadedById String
+  uploadedBy  User          @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt   DateTime      @default(now())
+  dailyReports DailyReport[]
+  transactions Transaction[]
+
+  @@index([divisionId])
+}
+
+model Breed {
+  id      String   @id @default(cuid())
+  species Species
+  name    String
+  notes   String?
+  animals Animal[]
+  groups  AnimalGroup[]
+
+  @@unique([species, name])
+}
+
+model Animal {
+  id             String        @id @default(cuid())
+  divisionId     String
+  division       Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId     String?
+  location       Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  species        Species
+  tag            String
+  name           String?
+  breedId        String?
+  breed          Breed?        @relation(fields: [breedId], references: [id], onDelete: SetNull)
+  sex            Sex           @default(UNKNOWN)
+  dateOfBirth    DateTime?
+  status         AnimalStatus  @default(AVAILABLE)
+  isBreedingStock Boolean      @default(false)
+  forSale        Boolean       @default(false)
+  price          Decimal?      @db.Decimal(12, 2)
+  ownerType      OwnerType     @default(UNKNOWN)
+  ownerName      String?
+  custodianName  String?
+  sireId         String?
+  sire           Animal?       @relation("Sire", fields: [sireId], references: [id], onDelete: SetNull)
+  siredOffspring Animal[]      @relation("Sire")
+  damId          String?
+  dam            Animal?       @relation("Dam", fields: [damId], references: [id], onDelete: SetNull)
+  damOffspring   Animal[]      @relation("Dam")
+  litterId       String?
+  litter         Litter?       @relation(fields: [litterId], references: [id], onDelete: SetNull)
+  notes          String?
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  healthEvents   HealthEvent[]
+  movements      AnimalMovement[]
+  orderItems     OrderItem[]
+
+  @@unique([divisionId, tag])
+  @@index([species, status])
+}
+
+model AnimalGroup {
+  id             String   @id @default(cuid())
+  divisionId     String
+  division       Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId     String?
+  location       Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  species        Species
+  label          String
+  breedId        String?
+  breed          Breed?   @relation(fields: [breedId], references: [id], onDelete: SetNull)
+  count          Int
+  avgWeightKg    Decimal? @db.Decimal(8, 3)
+  availableForSale Boolean @default(false)
+  pricePerUnit   Decimal? @db.Decimal(12, 2)
+  notes          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([divisionId, label])
+}
+
+model HealthEvent {
+  id           String          @id @default(cuid())
+  animalId     String
+  animal       Animal          @relation(fields: [animalId], references: [id], onDelete: Cascade)
+  type         HealthEventType
+  occurredAt   DateTime
+  description  String
+  treatment    String?
+  vetName      String?
+  cost         Decimal?        @db.Decimal(12, 2)
+  recordedById String
+  createdAt    DateTime        @default(now())
+
+  @@index([animalId, occurredAt])
+}
+
+model AnimalMovement {
+  id             String   @id @default(cuid())
+  animalId       String
+  animal         Animal   @relation(fields: [animalId], references: [id], onDelete: Cascade)
+  fromLocationId String?
+  toLocationId   String?
+  reason         String
+  occurredAt     DateTime @default(now())
+  recordedById   String
+  notes          String?
+  createdAt      DateTime @default(now())
+}
+
+model BreedingEvent {
+  id             String         @id @default(cuid())
+  divisionId     String
+  division       Division       @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  species        Species
+  damId          String?
+  sireId         String?
+  occurredAt     DateTime
+  method         String?
+  status         BreedingStatus @default(PLANNED)
+  expectedBirthAt DateTime?
+  notes          String?
+  recordedById   String
+  createdAt      DateTime       @default(now())
+  litters        Litter[]
+
+  @@index([divisionId, occurredAt])
+}
+
+model Litter {
+  id              String         @id @default(cuid())
+  breedingEventId String?
+  breedingEvent   BreedingEvent? @relation(fields: [breedingEventId], references: [id], onDelete: SetNull)
+  divisionId      String
+  division        Division       @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  damId           String?
+  sireId          String?
+  bornAt          DateTime
+  totalBorn       Int
+  bornAlive       Int
+  stillborn       Int            @default(0)
+  weaned          Int            @default(0)
+  weanedAt        DateTime?
+  notes           String?
+  createdAt       DateTime       @default(now())
+  puppies         Animal[]
+}
+
+model AquacultureUnit {
+  id         String        @id @default(cuid())
+  divisionId String
+  division   Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId String?
+  location   Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  name       String
+  type       AquaUnitType
+  capacity   Int?
+  notes      String?
+  isActive   Boolean       @default(true)
+  createdAt  DateTime      @default(now())
+  cycles     AquacultureCycle[]
+  observations AquacultureObservation[]
+  incidents  AquacultureIncident[]
+
+  @@unique([divisionId, name])
+}
+
+model AquacultureCycle {
+  id            String      @id @default(cuid())
+  unitId        String
+  unit          AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  name          String
+  species       String      @default("Catfish")
+  startedAt     DateTime
+  endedAt       DateTime?
+  status        CycleStatus @default(ACTIVE)
+  broodstockRef String?
+  targetQuantity Int?
+  notes         String?
+  createdAt     DateTime    @default(now())
+  cohorts       FishCohort[]
+  observations  AquacultureObservation[]
+  incidents     AquacultureIncident[]
+}
+
+model FishCohort {
+  id              String   @id @default(cuid())
+  cycleId         String
+  cycle           AquacultureCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  label           String
+  quantity        Int
+  currentQuantity Int
+  avgWeightG      Decimal? @db.Decimal(8, 2)
+  stage           String   @default("JUVENILE")
+  stockedAt       DateTime @default(now())
+  notes           String?
+  createdAt       DateTime @default(now())
+  mortality       MortalityRecord[]
+  observations    AquacultureObservation[]
+  orderItems      OrderItem[]
+
+  @@unique([cycleId, label])
+}
+
+model MortalityRecord {
+  id          String     @id @default(cuid())
+  cohortId    String
+  cohort      FishCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  quantity    Int
+  occurredAt  DateTime
+  cause       String?
+  recordedById String
+  createdAt   DateTime   @default(now())
+}
+
+model AquacultureObservation {
+  id             String          @id @default(cuid())
+  unitId         String
+  unit           AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId        String?
+  cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId       String?
+  cohort         FishCohort?     @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  kind           ObservationKind @default(WATER_CHECK)
+  observedAt     DateTime
+  waterTempC     Decimal?        @db.Decimal(5, 2)
+  ph             Decimal?        @db.Decimal(4, 2)
+  dissolvedOxygen Decimal?       @db.Decimal(5, 2)
+  pumpRunning    Boolean?
+  powerAvailable Boolean?
+  notes          String?
+  recordedById   String
+  createdAt      DateTime        @default(now())
+
+  @@index([unitId, observedAt])
+}
+
+model AquacultureIncident {
+  id              String         @id @default(cuid())
+  unitId          String
+  unit            AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId         String?
+  cycle           AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  type            IncidentType
+  startedAt       DateTime
+  description     String
+  status          IncidentStatus @default(OPEN)
+  resolvedAt      DateTime?
+  resolutionNotes String?
+  reportedById    String
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([unitId, status])
+}
+
+model Supplier {
+  id          String   @id @default(cuid())
+  name        String
+  contactName String?
+  phone       String?
+  email       String?
+  notes       String?
+  createdAt   DateTime @default(now())
+  ingredients Ingredient[]
+  transactions Transaction[]
+}
+
+model Ingredient {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  unit         String   @default("kg")
+  reorderLevel Decimal? @db.Decimal(12, 3)
+  supplierId   String?
+  supplier     Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  notes        String?
+  createdAt    DateTime @default(now())
+  recipeItems  RecipeItem[]
+  batchItems   BatchIngredient[]
+  movements    StockMovement[]
+}
+
+model Recipe {
+  id          String   @id @default(cuid())
+  name        String
+  version     Int      @default(1)
+  species     String?
+  isActive    Boolean  @default(true)
+  notes       String?
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  items       RecipeItem[]
+  batches     ProductionBatch[]
+
+  @@unique([name, version])
+}
+
+model RecipeItem {
+  id           String     @id @default(cuid())
+  recipeId     String
+  recipe       Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredientId String
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+  quantity     Decimal    @db.Decimal(12, 3)
+  unit         String     @default("kg")
+
+  @@unique([recipeId, ingredientId])
+}
+
+model ProductionBatch {
+  id                String        @id @default(cuid())
+  divisionId        String
+  division          Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  recipeId          String?
+  recipe            Recipe?       @relation(fields: [recipeId], references: [id], onDelete: SetNull)
+  batchCode         String        @unique
+  plannedAt         DateTime      @default(now())
+  producedAt        DateTime?
+  status            BatchStatus   @default(PLANNED)
+  outputKg          Decimal?      @db.Decimal(12, 3)
+  bagCount          Int?
+  bagWeightKg       Decimal?      @db.Decimal(8, 3)
+  responsibleUserId String
+  user              User          @relation(fields: [responsibleUserId], references: [id], onDelete: Restrict)
+  qualityResult     QualityResult?
+  qualityNotes      String?
+  notes             String?
+  createdAt         DateTime      @default(now())
+  items             BatchIngredient[]
+  qualityRecords    QualityRecord[]
+
+  @@index([divisionId, plannedAt])
+}
+
+model BatchIngredient {
+  id           String          @id @default(cuid())
+  batchId      String
+  batch        ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  ingredientId String
+  ingredient   Ingredient      @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+  quantity     Decimal         @db.Decimal(12, 3)
+  unit         String          @default("kg")
+}
+
+model QualityRecord {
+  id           String          @id @default(cuid())
+  batchId      String
+  batch        ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  inspectedAt  DateTime
+  result       QualityResult
+  moisture     Decimal?        @db.Decimal(5, 2)
+  notes        String?
+  inspectedById String
+  createdAt    DateTime        @default(now())
+}
+
+model FinishedGood {
+  id          String        @id @default(cuid())
+  productId   String?       @unique
+  product     Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
+  name        String
+  unit        String        @default("kg")
+  divisionId  String?
+  reorderLevel Decimal?     @db.Decimal(12, 3)
+  notes       String?
+  createdAt   DateTime      @default(now())
+  movements   StockMovement[]
+}
+
+model StockMovement {
+  id             String            @id @default(cuid())
+  kind           StockMovementKind
+  ingredientId   String?
+  ingredient     Ingredient?       @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+  finishedGoodId String?
+  finishedGood   FinishedGood?     @relation(fields: [finishedGoodId], references: [id], onDelete: Restrict)
+  quantity       Decimal           @db.Decimal(12, 3)
+  unit           String            @default("kg")
+  occurredAt     DateTime          @default(now())
+  refType        String?
+  refId          String?
+  notes          String?
+  recordedById   String
+  createdAt      DateTime          @default(now())
+
+  @@index([ingredientId, occurredAt])
+  @@index([finishedGoodId, occurredAt])
+}
+
+model Customer {
+  id          String   @id @default(cuid())
+  name        String
+  phone       String?
+  email       String?
+  address     String?
+  notes       String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  orders      Order[]
+  transactions Transaction[]
+}
+
+model Product {
+  id             String          @id @default(cuid())
+  divisionId     String?
+  division       Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  name           String
+  sku            String?         @unique
+  category       ProductCategory @default(OTHER)
+  unit           String          @default("unit")
+  price          Decimal         @db.Decimal(12, 2)
+  isActive       Boolean         @default(true)
+  trackStock     Boolean         @default(false)
+  finishedGood   FinishedGood?
+  notes          String?
+  createdAt      DateTime        @default(now())
+  orderItems     OrderItem[]
+
+  @@index([category, isActive])
+}
+
+model Order {
+  id          String      @id @default(cuid())
+  orderNumber String      @unique
+  customerId  String
+  customer    Customer    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  divisionId  String
+  division    Division    @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  status      OrderStatus @default(ENQUIRY)
+  placedAt    DateTime    @default(now())
+  notes       String?
+  totalAmount Decimal     @default(0) @db.Decimal(12, 2)
+  amountPaid  Decimal     @default(0) @db.Decimal(12, 2)
+  createdById String
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  items       OrderItem[]
+  payments    Payment[]
+  deliveries  Delivery[]
+  transactions Transaction[]
+
+  @@index([divisionId, status])
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String?
+  product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  animalId    String?
+  animal      Animal?  @relation(fields: [animalId], references: [id], onDelete: SetNull)
+  cohortId    String?
+  cohort      FishCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  description String
+  quantity    Decimal  @db.Decimal(12, 3)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  lineTotal   Decimal  @db.Decimal(12, 2)
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  orderId      String
+  order        Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount       Decimal       @db.Decimal(12, 2)
+  method       PaymentMethod @default(CASH)
+  reference    String?
+  paidAt       DateTime
+  recordedById String
+  notes        String?
+  createdAt    DateTime      @default(now())
+}
+
+model Delivery {
+  id           String         @id @default(cuid())
+  orderId      String
+  order        Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status       DeliveryStatus @default(PENDING)
+  deliveredAt  DateTime?
+  recipient    String?
+  notes        String?
+  recordedById String
+  createdAt    DateTime       @default(now())
+}
+
+model FinancialAccount {
+  id        String   @id @default(cuid())
+  name      String
+  kind      String   @default("BUSINESS")
+  currency  String   @default("NGN")
+  notes     String?
+  createdAt DateTime @default(now())
+  transactions Transaction[]
+
+  @@unique([name, kind])
+}
+
+model FinancialCategory {
+  id       String          @id @default(cuid())
+  name     String
+  type     TransactionType
+  isActive Boolean         @default(true)
+  transactions Transaction[]
+
+  @@unique([name, type])
+}
+
+model Transaction {
+  id                   String          @id @default(cuid())
+  accountId            String
+  account              FinancialAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  categoryId           String?
+  category             FinancialCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  divisionId           String?
+  division             Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  type                 TransactionType
+  amount               Decimal         @db.Decimal(12, 2)
+  currency             String          @default("NGN")
+  occurredAt           DateTime
+  method               PaymentMethod   @default(CASH)
+  description          String
+  customerId           String?
+  customer             Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId           String?
+  supplier             Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  orderId              String?
+  order                Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  reviewStatus         ReviewStatus    @default(RECORDED)
+  recordedById         String
+  recordedBy           User            @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  reversesTransactionId String?        @unique
+  reverses             Transaction?    @relation("Reversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
+  reversedBy           Transaction?    @relation("Reversal")
+  createdAt            DateTime        @default(now())
+  evidence             Media[]
+
+  @@index([divisionId, occurredAt])
+  @@index([type, occurredAt])
+}
+
+model DailyReport {
+  id                 String       @id @default(cuid())
+  divisionId         String
+  division           Division     @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId         String?
+  location           Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  authorId           String
+  author             User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  reportDate         DateTime
+  workCompleted      String?
+  productionNotes    String?
+  births             Int?
+  mortality          Int?
+  healthIssues       String?
+  waterPowerIncidents String?
+  ordersDeliveries   String?
+  suppliesRequired   String?
+  outstandingProblems String?
+  notes              String?
+  status             ReportStatus @default(SUBMITTED)
+  submittedAt        DateTime     @default(now())
+  createdAt          DateTime     @default(now())
+  media              Media[]
+
+  @@index([divisionId, reportDate])
+  @@index([authorId, reportDate])
+}
+
+model Task {
+  id           String     @id @default(cuid())
+  divisionId   String
+  division     Division   @relation(fields: [divisionId], references: [id], onDelete: Cascade)
+  title        String
+  description  String?
+  status       TaskStatus @default(OPEN)
+  dueAt        DateTime?
+  assignedToId String?
+  createdById  String
+  createdAt    DateTime   @default(now())
+  completedAt  DateTime?
+}
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  divisionId String?
+  context    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
