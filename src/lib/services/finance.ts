@@ -1,0 +1,240 @@
+import { z } from "zod";
+import { prisma } from "../db";
+import { ApiError } from "../errors";
+import { withAudit } from "../audit";
+import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { hasCapability, type Actor } from "../permissions";
+import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
+import { parseDate } from "../http";
+
+const methodEnum = z.enum(["CASH", "TRANSFER", "POS", "CHEQUE", "OTHER"]);
+
+export async function listCategories(actor: Actor) {
+  if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
+  return prisma.financialCategory.findMany({ where: { isActive: true }, orderBy: { name: "asc" } });
+}
+
+export const categoryInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  type: z.enum(["INCOME", "EXPENSE"])
+});
+
+export async function createCategory(actor: Actor, input: unknown) {
+  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  const data = categoryInput.parse(input);
+  return withAudit(
+    (tx) => tx.financialCategory.create({ data }),
+    (category) => ({
+      actorId: actor.id,
+      action: "finance.category.create",
+      entityType: "FinancialCategory",
+      entityId: category.id,
+      context: { name: category.name, type: category.type }
+    })
+  );
+}
+
+export async function listAccounts(actor: Actor) {
+  if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
+  return prisma.financialAccount.findMany({ orderBy: { name: "asc" } });
+}
+
+export const transactionInput = z.object({
+  accountId: z.string().optional(),
+  categoryId: z.string().optional(),
+  divisionId: z.string().optional(),
+  type: z.enum(["INCOME", "EXPENSE"]),
+  amount: z.coerce.number().positive().max(1000000000),
+  currency: z.string().trim().length(3).optional(),
+  occurredAt: z.string(),
+  method: methodEnum.optional(),
+  description: z.string().trim().min(1).max(500),
+  customerId: z.string().optional(),
+  supplierId: z.string().optional(),
+  orderId: z.string().optional(),
+  evidenceMediaIds: z.array(z.string().min(1)).max(6).optional()
+});
+
+export async function createTransaction(actor: Actor, input: unknown) {
+  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  const data = transactionInput.parse(input);
+  assertPositive(data.amount, "Amount");
+  const occurredAt = parseDate(data.occurredAt, "occurredAt");
+  if (occurredAt.getFullYear() < 2000 || occurredAt.getFullYear() > 2100) {
+    throw new ApiError(400, "The transaction date is outside the accepted range.");
+  }
+  if (data.divisionId && !hasOrgWideAccess(actor)) {
+    await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  }
+
+  if (data.categoryId) {
+    const category = requireFound(await prisma.financialCategory.findUnique({ where: { id: data.categoryId } }), "Category not found.");
+    if (category.type !== data.type) throw new ApiError(400, "The category does not match the transaction type.");
+  }
+  if (data.orderId) requireFound(await prisma.order.findUnique({ where: { id: data.orderId } }), "Order not found.");
+  if (data.customerId) requireFound(await prisma.customer.findUnique({ where: { id: data.customerId } }), "Customer not found.");
+  if (data.supplierId) requireFound(await prisma.supplier.findUnique({ where: { id: data.supplierId } }), "Supplier not found.");
+
+  const evidenceIds = [...new Set(data.evidenceMediaIds ?? [])];
+  if (evidenceIds.length > 0) {
+    const media = await prisma.media.findMany({ where: { id: { in: evidenceIds } } });
+    if (media.length !== evidenceIds.length) throw new ApiError(400, "One or more evidence files were not found.");
+    if (media.some((item) => item.uploadedById !== actor.id)) {
+      throw new ApiError(403, "You can only attach files you uploaded.");
+    }
+  }
+
+  return withAudit(
+    async (tx) => {
+      const account = data.accountId
+        ? requireFound(await tx.financialAccount.findUnique({ where: { id: data.accountId } }), "Account not found.")
+        : (await tx.financialAccount.findFirst({ where: { kind: "BUSINESS" } })) ??
+          (await tx.financialAccount.create({ data: { name: "Business Account", kind: "BUSINESS" } }));
+      return tx.transaction.create({
+        data: {
+          accountId: account.id,
+          categoryId: data.categoryId,
+          divisionId: data.divisionId,
+          type: data.type,
+          amount: data.amount,
+          currency: (data.currency ?? "NGN").toUpperCase(),
+          occurredAt,
+          method: data.method ?? "CASH",
+          description: data.description,
+          customerId: data.customerId,
+          supplierId: data.supplierId,
+          orderId: data.orderId,
+          recordedById: actor.id,
+          evidence: { connect: evidenceIds.map((id) => ({ id })) }
+        }
+      });
+    },
+    (transaction) => ({
+      actorId: actor.id,
+      action: "finance.transaction.create",
+      entityType: "Transaction",
+      entityId: transaction.id,
+      divisionId: transaction.divisionId,
+      context: { type: transaction.type, amount: data.amount, currency: transaction.currency }
+    })
+  );
+}
+
+export const transactionFilter = z.object({
+  divisionId: z.string().optional(),
+  type: z.enum(["INCOME", "EXPENSE"]).optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  reviewStatus: z.enum(["RECORDED", "VERIFIED", "DISPUTED"]).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional()
+});
+
+export async function listTransactions(actor: Actor, filter: unknown = {}) {
+  if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
+  const data = transactionFilter.parse(filter);
+  const ids = await visibleDivisionIds(actor);
+  if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
+  const scope = hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } };
+
+  return prisma.transaction.findMany({
+    where: {
+      ...scope,
+      ...(data.divisionId ? { divisionId: data.divisionId } : {}),
+      ...(data.type ? { type: data.type } : {}),
+      ...(data.reviewStatus ? { reviewStatus: data.reviewStatus } : {}),
+      ...(data.from || data.to
+        ? {
+            occurredAt: {
+              ...(data.from ? { gte: startOfDay(parseDate(data.from, "from")) } : {}),
+              ...(data.to ? { lte: parseDate(data.to, "to") } : {})
+            }
+          }
+        : {})
+    },
+    orderBy: { occurredAt: "desc" },
+    take: data.limit ?? 200,
+    include: {
+      division: { select: { id: true, name: true } },
+      category: true,
+      account: true,
+      recordedBy: { select: { id: true, name: true } },
+      evidence: true
+    }
+  });
+}
+
+export const reviewInput = z.object({
+  reviewStatus: z.enum(["VERIFIED", "DISPUTED"]),
+  note: z.string().trim().max(500).optional()
+});
+
+export async function reviewTransaction(actor: Actor, transactionId: string, input: unknown) {
+  if (!hasCapability(actor, "asset:verify")) {
+    throw new ApiError(403, "Only management can verify financial records.");
+  }
+  const data = reviewInput.parse(input);
+  if (data.reviewStatus === "VERIFIED" && !data.note) {
+    throw new ApiError(400, "Record how the transaction was verified.");
+  }
+  const transaction = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
+  return withAudit(
+    (tx) => tx.transaction.update({ where: { id: transaction.id }, data: { reviewStatus: data.reviewStatus } }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "finance.transaction.review",
+      entityType: "Transaction",
+      entityId: transaction.id,
+      divisionId: transaction.divisionId,
+      context: { reviewStatus: updated.reviewStatus, note: data.note ?? null }
+    })
+  );
+}
+
+export const reversalInput = z.object({
+  reason: z.string().trim().min(3).max(500),
+  occurredAt: z.string().optional()
+});
+
+export async function reverseTransaction(actor: Actor, transactionId: string, input: unknown) {
+  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  const data = reversalInput.parse(input);
+  const original = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
+  if (original.reversesTransactionId) throw new ApiError(409, "A reversal cannot itself be reversed.");
+  if (original.divisionId && !hasOrgWideAccess(actor)) {
+    await assertDivisionAccess(actor, original.divisionId, "WRITE");
+  }
+
+  return withAudit(
+    async (tx) => {
+      const already = await tx.transaction.findFirst({ where: { reversesTransactionId: original.id } });
+      if (already) throw new ApiError(409, "This transaction has already been reversed.");
+      return tx.transaction.create({
+        data: {
+          accountId: original.accountId,
+          categoryId: original.categoryId,
+          divisionId: original.divisionId,
+          type: original.type === "INCOME" ? "EXPENSE" : "INCOME",
+          amount: original.amount,
+          currency: original.currency,
+          occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
+          method: original.method,
+          description: `Reversal: ${original.description}`,
+          customerId: original.customerId,
+          supplierId: original.supplierId,
+          orderId: original.orderId,
+          reviewStatus: "RECORDED",
+          recordedById: actor.id,
+          reversesTransactionId: original.id
+        }
+      });
+    },
+    (reversal) => ({
+      actorId: actor.id,
+      action: "finance.transaction.reverse",
+      entityType: "Transaction",
+      entityId: reversal.id,
+      divisionId: original.divisionId,
+      context: { reverses: original.id, amount: toNumber(original.amount), reason: data.reason }
+    })
+  );
+}

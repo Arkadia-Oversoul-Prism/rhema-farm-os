@@ -1,0 +1,784 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { PrismaClient } from "@prisma/client";
+import { ADMIN, MANAGER, TEST_DATABASE_URL, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
+
+const PORT = Number(process.env.TEST_PORT || 3210);
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let app;
+let admin;
+let manager;
+const state = { divisions: {} };
+
+function division(code) {
+  const found = state.divisions[code];
+  assert.ok(found, `division ${code} should exist`);
+  return found;
+}
+
+before(async () => {
+  prepareDatabase();
+  app = startApp({ port: PORT });
+  await waitForApp(BASE);
+  admin = createCookieClient(BASE);
+  manager = createCookieClient(BASE);
+
+  const adminSignIn = await admin.signIn(ADMIN.email, ADMIN.password);
+  assert.equal(adminSignIn.authenticated, true, `admin sign-in failed: ${app.getOutput().slice(-800)}`);
+  const managerSignIn = await manager.signIn(MANAGER.email, MANAGER.password);
+  assert.equal(managerSignIn.authenticated, true, "manager sign-in failed");
+
+  const divisions = await admin.json("GET", "/api/divisions");
+  assert.equal(divisions.status, 200);
+  for (const row of divisions.data) state.divisions[row.code] = row;
+});
+
+after(() => {
+  app?.stop();
+});
+
+test("health endpoint reports ready", async () => {
+  const response = await fetch(`${BASE}/api/health`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.status, "ok");
+});
+
+test("A. rabbit sale: register, reserve, order, pay, deliver, stock and ledger", async () => {
+  const rabbitry = division("RAB");
+
+  const animal = await manager.json("POST", "/api/animals", {
+    divisionId: rabbitry.id,
+    species: "RABBIT",
+    tag: "RB-001",
+    sex: "FEMALE",
+    breedName: "New Zealand White",
+    forSale: true,
+    price: 25000,
+    ownerType: "COMPANY"
+  });
+  assert.equal(animal.status, 201, JSON.stringify(animal.data));
+
+  const available = await manager.json("PATCH", `/api/animals/${animal.data.id}`, {
+    status: "AVAILABLE",
+    forSale: true,
+    price: 25000
+  });
+  assert.equal(available.status, 200);
+  assert.equal(available.data.status, "AVAILABLE");
+
+  const customer = await manager.json("POST", "/api/customers", { name: "Grace Buyer", phone: "08030000000" });
+  assert.equal(customer.status, 201);
+
+  const product = await manager.json("POST", "/api/products", {
+    name: "Live rabbit",
+    category: "LIVE_ANIMAL",
+    unit: "animal",
+    price: 25000
+  });
+  assert.equal(product.status, 201);
+
+  const order = await manager.json("POST", "/api/orders", {
+    customerId: customer.data.id,
+    divisionId: rabbitry.id,
+    status: "CONFIRMED",
+    items: [{ productId: product.data.id, animalId: animal.data.id, quantity: 1, unitPrice: 25000 }]
+  });
+  assert.equal(order.status, 201, JSON.stringify(order.data));
+  assert.equal(Number(order.data.totalAmount), 25000);
+
+  const payment = await manager.json("POST", `/api/orders/${order.data.id}/payments`, {
+    amount: 25000,
+    method: "CASH"
+  });
+  assert.equal(payment.status, 201, JSON.stringify(payment.data));
+  assert.equal(payment.data.order.status, "PAID");
+
+  const delivery = await manager.json("POST", `/api/orders/${order.data.id}/deliveries`, {
+    status: "DELIVERED",
+    recipient: "Grace Buyer"
+  });
+  assert.equal(delivery.status, 201, JSON.stringify(delivery.data));
+  assert.equal(delivery.data.order.status, "FULFILLED");
+
+  const sold = await manager.json("GET", `/api/animals/${animal.data.id}`);
+  assert.equal(sold.data.status, "SOLD");
+
+  const ledger = await admin.json("GET", `/api/finance/transactions?limit=200`);
+  assert.equal(ledger.status, 200);
+  const entry = ledger.data.find((row) => row.orderId === order.data.id);
+  assert.ok(entry, "the payment should create an income transaction linked to the order");
+  assert.equal(entry.type, "INCOME");
+  assert.equal(Number(entry.amount), 25000);
+  assert.equal(entry.divisionId, rabbitry.id);
+});
+
+test("B. feed batch: ingredients, consumption, output, sale and restricted recipes", async () => {
+  const feedMill = division("FEED");
+
+  const ingredient = await manager.json("POST", "/api/feed/ingredients", { name: "Maize", unit: "kg" });
+  assert.equal(ingredient.status, 201);
+
+  const stock = await manager.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredient.data.id,
+    kind: "INGREDIENT_IN",
+    quantity: 100
+  });
+  assert.equal(stock.status, 201);
+
+  const batch = await manager.json("POST", "/api/feed/batches", {
+    divisionId: feedMill.id,
+    items: [{ ingredientId: ingredient.data.id, quantity: 40 }]
+  });
+  assert.equal(batch.status, 201, JSON.stringify(batch.data));
+
+  const completed = await manager.json("POST", `/api/feed/batches/${batch.data.id}/complete`, {
+    outputKg: 35,
+    bagCount: 70,
+    qualityResult: "PASS"
+  });
+  assert.equal(completed.status, 200, JSON.stringify(completed.data));
+  assert.equal(completed.data.status, "COMPLETED");
+
+  const finished = await manager.json("GET", "/api/feed/finished-goods");
+  const feedStock = finished.data.find((row) => row.name === "Feed — Feed Mill");
+  assert.ok(feedStock, "finished feed should exist");
+  assert.equal(Number(feedStock.balance), 35);
+
+  const product = await manager.json("POST", "/api/products", {
+    name: "Grower mash",
+    category: "FEED",
+    unit: "kg",
+    price: 1200,
+    trackStock: true,
+    finishedGoodId: feedStock.id
+  });
+  assert.equal(product.status, 201, JSON.stringify(product.data));
+
+  const customer = await manager.json("POST", "/api/customers", { name: "Feed Buyer" });
+  const order = await manager.json("POST", "/api/orders", {
+    customerId: customer.data.id,
+    divisionId: feedMill.id,
+    status: "CONFIRMED",
+    items: [{ productId: product.data.id, quantity: 10, unitPrice: 1200 }]
+  });
+  assert.equal(order.status, 201);
+  await manager.json("POST", `/api/orders/${order.data.id}/payments`, { amount: 12000, method: "TRANSFER" });
+  const delivered = await manager.json("POST", `/api/orders/${order.data.id}/deliveries`, { status: "DELIVERED" });
+  assert.equal(delivered.status, 201);
+
+  const afterSale = await manager.json("GET", "/api/feed/finished-goods");
+  const remaining = afterSale.data.find((row) => row.name === "Feed — Feed Mill");
+  assert.equal(Number(remaining.balance), 25);
+
+  const restricted = await manager.json("GET", "/api/feed/recipes");
+  assert.equal(restricted.status, 403, "the operations manager must not read recipes");
+
+  const recipe = await admin.json("POST", "/api/feed/recipes", {
+    name: "Daddy's grower formula",
+    species: "Rabbit",
+    items: [{ ingredientId: ingredient.data.id, quantity: 50 }]
+  });
+  assert.equal(recipe.status, 201, JSON.stringify(recipe.data));
+
+  const stillRestricted = await manager.json("GET", "/api/feed/recipes");
+  assert.equal(stillRestricted.status, 403);
+
+  const adminRecipes = await admin.json("GET", "/api/feed/recipes");
+  assert.equal(adminRecipes.status, 200);
+  assert.equal(adminRecipes.data[0].items.length, 1);
+
+  const movements = await manager.json("GET", "/api/feed/stock-movements");
+  assert.equal(movements.status, 200);
+  assert.ok(
+    movements.data.some((row) => row.kind === "INGREDIENT_OUT" && Number(row.quantity) === 40),
+    "batch consumption should be recorded"
+  );
+  assert.ok(
+    movements.data.some((row) => row.kind === "FINISHED_IN" && Number(row.quantity) === 35),
+    "batch output should be recorded"
+  );
+  assert.ok(
+    movements.data.some((row) => row.kind === "FINISHED_OUT" && Number(row.quantity) === 10),
+    "the feed sale should reduce finished stock"
+  );
+});
+
+test("C. fish cohort: cycle, observation, mortality, incident resolution, sale", async () => {
+  const aquaculture = division("AQUA");
+
+  const unit = await manager.json("POST", "/api/aquaculture/units", {
+    divisionId: aquaculture.id,
+    name: "Pond A",
+    type: "POND"
+  });
+  assert.equal(unit.status, 201, JSON.stringify(unit.data));
+
+  const cycle = await manager.json("POST", "/api/aquaculture/cycles", {
+    unitId: unit.data.id,
+    name: "Cycle 2026-01",
+    startedAt: "2026-01-10"
+  });
+  assert.equal(cycle.status, 201);
+
+  const cohort = await manager.json("POST", "/api/aquaculture/cohorts", {
+    cycleId: cycle.data.id,
+    label: "Cohort 1",
+    quantity: 1000,
+    stage: "JUVENILE"
+  });
+  assert.equal(cohort.status, 201);
+  assert.equal(cohort.data.currentQuantity, 1000);
+
+  const observation = await manager.json("POST", "/api/aquaculture/observations", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    kind: "WATER_CHECK",
+    observedAt: "2026-02-01",
+    waterTempC: 27.5,
+    ph: 7.2,
+    pumpRunning: true,
+    powerAvailable: false
+  });
+  assert.equal(observation.status, 201, JSON.stringify(observation.data));
+  assert.equal(observation.data.powerAvailable, false);
+
+  const mortality = await manager.json("POST", "/api/aquaculture/mortality", {
+    cohortId: cohort.data.id,
+    quantity: 50,
+    occurredAt: "2026-02-02",
+    cause: "Handling stress"
+  });
+  assert.equal(mortality.status, 201);
+
+  const cohorts = await manager.json("GET", `/api/aquaculture/cohorts?cycleId=${cycle.data.id}`);
+  assert.equal(cohorts.data[0].currentQuantity, 950);
+
+  const incident = await manager.json("POST", "/api/aquaculture/incidents", {
+    unitId: unit.data.id,
+    type: "POWER_OUTAGE",
+    startedAt: "2026-02-03",
+    description: "Mains power failed overnight"
+  });
+  assert.equal(incident.status, 201);
+
+  const resolved = await manager.json("PATCH", `/api/aquaculture/incidents/${incident.data.id}`, {
+    status: "RESOLVED",
+    resolutionNotes: "Generator started and pump restored"
+  });
+  assert.equal(resolved.status, 200);
+  assert.equal(resolved.data.status, "RESOLVED");
+  assert.ok(resolved.data.resolvedAt);
+
+  const customer = await manager.json("POST", "/api/customers", { name: "Fish Buyer" });
+  const product = await manager.json("POST", "/api/products", {
+    name: "Table-size catfish",
+    category: "LIVE_ANIMAL",
+    unit: "fish",
+    price: 1500
+  });
+  const order = await manager.json("POST", "/api/orders", {
+    customerId: customer.data.id,
+    divisionId: aquaculture.id,
+    status: "CONFIRMED",
+    items: [{ productId: product.data.id, cohortId: cohort.data.id, quantity: 100, unitPrice: 1500 }]
+  });
+  assert.equal(order.status, 201, JSON.stringify(order.data));
+  await manager.json("POST", `/api/orders/${order.data.id}/payments`, { amount: 150000 });
+  const fulfilled = await manager.json("POST", `/api/orders/${order.data.id}/fulfil`);
+  assert.equal(fulfilled.status, 200);
+
+  const after = await manager.json("GET", `/api/aquaculture/cohorts?cycleId=${cycle.data.id}`);
+  assert.equal(after.data[0].currentQuantity, 850);
+});
+
+test("D. dog record: ownership, health, parentage, litter and reservation", async () => {
+  const canine = division("K9");
+
+  const dam = await manager.json("POST", "/api/animals", {
+    divisionId: canine.id,
+    species: "DOG",
+    tag: "DOG-BETTY",
+    name: "Betty",
+    sex: "FEMALE",
+    ownerType: "INDIVIDUAL",
+    ownerName: "Praise"
+  });
+  assert.equal(dam.status, 201, JSON.stringify(dam.data));
+  assert.equal(dam.data.ownerType, "INDIVIDUAL");
+  assert.equal(dam.data.ownerName, "Praise");
+
+  const sire = await manager.json("POST", "/api/animals", {
+    divisionId: canine.id,
+    species: "DOG",
+    tag: "DOG-LARRY",
+    name: "Larry",
+    sex: "MALE",
+    ownerType: "INDIVIDUAL",
+    ownerName: "Daddy"
+  });
+  assert.equal(sire.status, 201);
+
+  const puppy = await manager.json("POST", "/api/animals", {
+    divisionId: canine.id,
+    species: "DOG",
+    tag: "DOG-PUP-1",
+    name: "Zoey",
+    sex: "FEMALE",
+    forSale: true,
+    price: 80000,
+    ownerType: "UNKNOWN"
+  });
+  assert.equal(puppy.status, 201);
+
+  const linked = await manager.json("PATCH", `/api/animals/${puppy.data.id}`, {
+    sireId: sire.data.id,
+    damId: dam.data.id
+  });
+  assert.equal(linked.status, 200);
+  assert.equal(linked.data.sireId, sire.data.id);
+  assert.equal(linked.data.damId, dam.data.id);
+
+  const health = await manager.json("POST", `/api/animals/${dam.data.id}/health`, {
+    type: "VACCINATION",
+    occurredAt: "2026-02-10",
+    description: "Annual vaccination",
+    vetName: "Dr Musa"
+  });
+  assert.equal(health.status, 201);
+
+  const litter = await manager.json("POST", "/api/litters", {
+    divisionId: canine.id,
+    damId: dam.data.id,
+    sireId: sire.data.id,
+    bornAt: "2026-01-20",
+    totalBorn: 5,
+    bornAlive: 4
+  });
+  assert.equal(litter.status, 201, JSON.stringify(litter.data));
+  assert.equal(litter.data.stillborn, 1);
+
+  const customer = await manager.json("POST", "/api/customers", { name: "Puppy Buyer" });
+  const reservation = await manager.json("POST", "/api/orders", {
+    customerId: customer.data.id,
+    divisionId: canine.id,
+    status: "RESERVATION",
+    items: [{ animalId: puppy.data.id, quantity: 1, unitPrice: 80000 }]
+  });
+  assert.equal(reservation.status, 201, JSON.stringify(reservation.data));
+  assert.equal(reservation.data.status, "RESERVATION");
+
+  const reserved = await manager.json("GET", `/api/animals/${puppy.data.id}`);
+  assert.equal(reserved.data.status, "RESERVED");
+});
+
+test("E. daily report: Praise submits, attaches evidence, management retrieves and reviews", async () => {
+  const rabbitry = division("RAB");
+
+  const report = await manager.json("POST", "/api/daily-reports", {
+    divisionId: rabbitry.id,
+    workCompleted: "Cleaned hutches and fed the breeding stock.",
+    mortality: 0,
+    suppliesRequired: "Two bags of grower pellets"
+  });
+  assert.equal(report.status, 201, JSON.stringify(report.data));
+
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64"
+  );
+  const form = new FormData();
+  form.append("file", new Blob([png], { type: "image/png" }), "hutch.png");
+  form.append("divisionId", rabbitry.id);
+  const uploadResponse = await manager.request("/api/media", { method: "POST", body: form });
+  const uploadBody = await uploadResponse.text();
+  assert.equal(uploadResponse.status, 201, uploadBody);
+  const media = JSON.parse(uploadBody);
+
+  const withPhoto = await manager.json("POST", "/api/daily-reports", {
+    divisionId: rabbitry.id,
+    workCompleted: "Repaired the leaking drinker.",
+    mediaIds: [media.id]
+  });
+  assert.equal(withPhoto.status, 201, JSON.stringify(withPhoto.data));
+  assert.equal(withPhoto.data.media.length, 1);
+
+  const mediaResponse = await manager.request(`/api/media/${media.id}`);
+  assert.equal(mediaResponse.status, 200);
+  assert.equal(mediaResponse.headers.get("content-type"), "image/png");
+
+  const listed = await admin.json("GET", `/api/daily-reports?divisionId=${rabbitry.id}`);
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.some((row) => row.id === withPhoto.data.id), "management must see the report");
+
+  const reviewed = await admin.json("POST", `/api/daily-reports/${withPhoto.data.id}/review`);
+  assert.equal(reviewed.status, 200);
+  assert.equal(reviewed.data.status, "REVIEWED");
+
+  const managerReview = await manager.json("POST", `/api/daily-reports/${withPhoto.data.id}/review`);
+  assert.equal(managerReview.status, 403);
+});
+
+test("F. permissions: restricted recipes, finance, unassigned divisions and anonymous access", async () => {
+  const created = await admin.json("POST", "/api/divisions", {
+    name: "Mommy Fish (external)",
+    code: "MFISH",
+    description: "Separately controlled fish operation."
+  });
+  assert.equal(created.status, 201);
+  state.divisions.MFISH = created.data;
+
+  const recipes = await manager.json("GET", "/api/feed/recipes");
+  assert.equal(recipes.status, 403);
+
+  const finance = await manager.json("GET", "/api/finance/transactions");
+  assert.equal(finance.status, 403);
+
+  const outside = await manager.json("GET", `/api/animals?divisionId=${created.data.id}`);
+  assert.equal(outside.status, 403);
+
+  const writeOutside = await manager.json("POST", "/api/animals", {
+    divisionId: created.data.id,
+    species: "FISH",
+    tag: "MF-1"
+  });
+  assert.equal(writeOutside.status, 403);
+
+  const users = await manager.json("GET", "/api/users");
+  assert.equal(users.status, 403);
+
+  const anonymous = createCookieClient(BASE);
+  const anonymousDivisions = await anonymous.json("GET", "/api/divisions");
+  assert.equal(anonymousDivisions.status, 401);
+
+  const adminAccess = await admin.json("GET", `/api/animals?divisionId=${created.data.id}`);
+  assert.equal(adminAccess.status, 200);
+});
+
+test("G. ownership boundaries: church, unknown, individual and unassigned division", async () => {
+  const church = await admin.json("POST", "/api/assets", {
+    name: "Church land — Samaru",
+    category: "Land",
+    ownerType: "CHURCH",
+    ownerName: "Calvary Baptist Church"
+  });
+  assert.equal(church.status, 201, JSON.stringify(church.data));
+  assert.equal(church.data.ownerType, "CHURCH");
+  assert.equal(church.data.verificationStatus, "PENDING");
+
+  const unknown = await admin.json("POST", "/api/assets", {
+    name: "Unlabelled pump",
+    category: "Equipment"
+  });
+  assert.equal(unknown.status, 201);
+  assert.equal(unknown.data.ownerType, "UNKNOWN");
+  assert.equal(unknown.data.verificationStatus, "PENDING");
+
+  const individual = await admin.json("POST", "/api/assets", {
+    name: "Praise's sprayer",
+    category: "Equipment",
+    ownerType: "INDIVIDUAL",
+    ownerName: "Praise"
+  });
+  assert.equal(individual.status, 201);
+
+  const verified = await admin.json("POST", `/api/assets/${individual.data.id}/verify`, {
+    verificationStatus: "VERIFIED",
+    note: "Purchase receipt shown by Praise."
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.data.verificationStatus, "VERIFIED");
+
+  const noEvidence = await admin.json("POST", `/api/assets/${unknown.data.id}/verify`, {
+    verificationStatus: "VERIFIED"
+  });
+  assert.equal(noEvidence.status, 400);
+
+  const renamed = await manager.json("PATCH", `/api/assets/${church.data.id}`, {
+    name: "Church land — Samaru (plot A)"
+  });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.ownerType, "CHURCH", "church ownership must never be silently converted");
+  assert.equal(renamed.data.verificationStatus, "PENDING");
+
+  const outside = await manager.json("POST", "/api/assets", {
+    name: "Mommy's pond",
+    category: "Pond",
+    divisionId: state.divisions.MFISH.id,
+    ownerType: "INDIVIDUAL",
+    ownerName: "Mommy"
+  });
+  assert.equal(outside.status, 403);
+
+  const outsideList = await manager.json("GET", `/api/assets?divisionId=${state.divisions.MFISH.id}`);
+  assert.equal(outsideList.status, 403);
+});
+
+test("H. financial integrity: validation, attribution, verification and reversal", async () => {
+  const rabbitry = division("RAB");
+
+  const negative = await admin.json("POST", "/api/finance/transactions", {
+    type: "EXPENSE",
+    amount: -500,
+    occurredAt: "2026-02-01",
+    description: "Invalid negative amount"
+  });
+  assert.equal(negative.status, 400);
+
+  const badDate = await admin.json("POST", "/api/finance/transactions", {
+    type: "EXPENSE",
+    amount: 500,
+    occurredAt: "not-a-date",
+    description: "Invalid date"
+  });
+  assert.equal(badDate.status, 400);
+
+  const expense = await admin.json("POST", "/api/finance/transactions", {
+    type: "EXPENSE",
+    amount: 7500,
+    occurredAt: "2026-02-04",
+    method: "CASH",
+    divisionId: rabbitry.id,
+    description: "Feed ingredients"
+  });
+  assert.equal(expense.status, 201, JSON.stringify(expense.data));
+  assert.equal(expense.data.divisionId, rabbitry.id);
+  assert.equal(expense.data.reviewStatus, "RECORDED");
+
+  const listed = await admin.json("GET", `/api/finance/transactions?divisionId=${rabbitry.id}`);
+  const found = listed.data.find((row) => row.id === expense.data.id);
+  assert.ok(found);
+  assert.equal(found.divisionId, rabbitry.id, "division attribution must be retained");
+
+  const managerWrite = await manager.json("POST", "/api/finance/transactions", {
+    type: "INCOME",
+    amount: 100,
+    occurredAt: "2026-02-04",
+    description: "Unauthorised"
+  });
+  assert.equal(managerWrite.status, 403);
+
+  const noNote = await admin.json("POST", `/api/finance/transactions/${expense.data.id}/review`, {
+    reviewStatus: "VERIFIED"
+  });
+  assert.equal(noNote.status, 400);
+
+  const verified = await admin.json("POST", `/api/finance/transactions/${expense.data.id}/review`, {
+    reviewStatus: "VERIFIED",
+    note: "Receipt checked against supplier invoice."
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.data.reviewStatus, "VERIFIED");
+
+  const reversal = await admin.json("POST", `/api/finance/transactions/${expense.data.id}/reverse`, {
+    reason: "Duplicate entry"
+  });
+  assert.equal(reversal.status, 201, JSON.stringify(reversal.data));
+  assert.equal(reversal.data.reversesTransactionId, expense.data.id);
+  assert.equal(reversal.data.type, "INCOME");
+
+  const originalStillThere = await admin.json("GET", `/api/finance/transactions?divisionId=${rabbitry.id}`);
+  assert.ok(originalStillThere.data.some((row) => row.id === expense.data.id), "the original must be preserved");
+
+  const double = await admin.json("POST", `/api/finance/transactions/${expense.data.id}/reverse`, {
+    reason: "Second attempt"
+  });
+  assert.equal(double.status, 409);
+
+  const summary = await admin.json("GET", "/api/summary");
+  assert.equal(summary.status, 200);
+  assert.equal(typeof summary.data.finance.unverifiedTransactions, "number");
+  assert.ok(summary.data.sales.outstandingOrders.length >= 1, "outstanding orders should be traceable");
+  assert.ok(summary.data.assets.churchOwned >= 1, "church-owned assets must stay distinguishable");
+});
+
+test("I. mobile pages render for the operations manager and management", async () => {
+  const pages = [
+    ["/", "Good day"],
+    ["/operations", "Daily report"],
+    ["/operations/daily-report", "Submit report"],
+    ["/operations/rabbitry", "Rabbitry"],
+    ["/operations/aquaculture", "Aquaculture"],
+    ["/operations/canine", "Canine"],
+    ["/operations/feed", "Ingredient stock"],
+    ["/sales", "New order"],
+    ["/records", "Assets and ownership"]
+  ];
+
+  for (const [path, marker] of pages) {
+    const response = await manager.request(path);
+    const body = await response.text();
+    assert.equal(response.status, 200, `${path} should render for the operations manager`);
+    assert.ok(body.includes(marker), `${path} should contain "${marker}"`);
+  }
+
+  const restrictedFinance = await manager.request("/finance");
+  assert.ok([302, 307].includes(restrictedFinance.status), "finance should redirect for an unauthorised role");
+
+  const adminFinance = await admin.request("/finance");
+  assert.equal(adminFinance.status, 200);
+  assert.ok((await adminFinance.text()).includes("Recorded income"));
+
+  const adminSettings = await admin.request("/admin");
+  assert.equal(adminSettings.status, 200);
+  assert.ok((await adminSettings.text()).includes("Divisions"));
+
+  const anonymous = createCookieClient(BASE);
+  const anonymousHome = await anonymous.request("/");
+  assert.ok([302, 307].includes(anonymousHome.status), "anonymous visitors should be sent to sign in");
+  assert.match(anonymousHome.headers.get("location") ?? "", /\/login/);
+});
+
+test("J. feed inventory is isolated by division, including indirect stock movements", async () => {
+  const rabbitry = division("RAB");
+  const feedMill = division("FEED");
+
+  const actorA = await admin.json("POST", "/api/users", {
+    name: "Actor A",
+    email: "actor-a@test.local",
+    password: "actor-a-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rabbitry.id]
+  });
+  assert.equal(actorA.status, 201, JSON.stringify(actorA.data));
+  const actorB = await admin.json("POST", "/api/users", {
+    name: "Actor B",
+    email: "actor-b@test.local",
+    password: "actor-b-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [feedMill.id]
+  });
+  assert.equal(actorB.status, 201, JSON.stringify(actorB.data));
+
+  const clientA = createCookieClient(BASE);
+  const clientB = createCookieClient(BASE);
+  assert.equal((await clientA.signIn("actor-a@test.local", "actor-a-password-123")).authenticated, true);
+  assert.equal((await clientB.signIn("actor-b@test.local", "actor-b-password-123")).authenticated, true);
+
+  const ingredientA = await clientA.json("POST", "/api/feed/ingredients", { name: "D1 Maize" });
+  assert.equal(ingredientA.status, 201);
+  const ingredientB = await clientB.json("POST", "/api/feed/ingredients", { name: "D2 Maize" });
+  assert.equal(ingredientB.status, 201);
+
+  const stockA = await clientA.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientA.data.id,
+    divisionId: rabbitry.id,
+    kind: "INGREDIENT_IN",
+    quantity: 50
+  });
+  assert.equal(stockA.status, 201, JSON.stringify(stockA.data));
+  const stockB = await clientB.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientB.data.id,
+    divisionId: feedMill.id,
+    kind: "INGREDIENT_IN",
+    quantity: 40
+  });
+  assert.equal(stockB.status, 201, JSON.stringify(stockB.data));
+
+  const batchA = await clientA.json("POST", "/api/feed/batches", {
+    divisionId: rabbitry.id,
+    items: [{ ingredientId: ingredientA.data.id, quantity: 5 }]
+  });
+  assert.equal(batchA.status, 201, JSON.stringify(batchA.data));
+  const batchB = await clientB.json("POST", "/api/feed/batches", {
+    divisionId: feedMill.id,
+    items: [{ ingredientId: ingredientB.data.id, quantity: 5 }]
+  });
+  assert.equal(batchB.status, 201, JSON.stringify(batchB.data));
+
+  const completedA = await clientA.json("POST", `/api/feed/batches/${batchA.data.id}/complete`, { outputKg: 10 });
+  assert.equal(completedA.status, 200, JSON.stringify(completedA.data));
+  const completedB = await clientB.json("POST", `/api/feed/batches/${batchB.data.id}/complete`, { outputKg: 10 });
+  assert.equal(completedB.status, 200, JSON.stringify(completedB.data));
+
+  const ingredientsA = await clientA.json("GET", "/api/feed/ingredients");
+  const namesA = ingredientsA.data.map((row) => row.name);
+  assert.ok(namesA.includes("D1 Maize"));
+  assert.ok(!namesA.includes("D2 Maize"), "actor A must not see division 2 ingredients");
+
+  const ingredientsB = await clientB.json("GET", "/api/feed/ingredients");
+  const namesB = ingredientsB.data.map((row) => row.name);
+  assert.ok(namesB.includes("D2 Maize"));
+  assert.ok(!namesB.includes("D1 Maize"), "actor B must not see division 1 ingredients");
+
+  const goodsA = await clientA.json("GET", "/api/feed/finished-goods");
+  const goodsANames = goodsA.data.map((row) => row.name);
+  assert.ok(goodsANames.includes("Feed — Rabbitry"));
+  assert.ok(!goodsANames.includes("Feed — Feed Mill"), "actor A must not see division 2 finished stock");
+
+  const goodsB = await clientB.json("GET", "/api/feed/finished-goods");
+  const goodsBNames = goodsB.data.map((row) => row.name);
+  assert.ok(goodsBNames.includes("Feed — Feed Mill"));
+  assert.ok(!goodsBNames.includes("Feed — Rabbitry"), "actor B must not see division 1 finished stock");
+
+  const movesA = await clientA.json("GET", "/api/feed/stock-movements");
+  assert.ok(movesA.data.length > 0);
+  assert.ok(!movesA.data.some((row) => row.ingredient?.name === "D2 Maize"));
+  assert.ok(!movesA.data.some((row) => row.finishedGood?.name === "Feed — Feed Mill"));
+  assert.ok(
+    movesA.data.every((row) => row.divisionId === rabbitry.id || (row.divisionId === null && row.finishedGoodId === null)),
+    "actor A must only see division 1 or genuinely organisation-wide movements"
+  );
+
+  const movesB = await clientB.json("GET", "/api/feed/stock-movements");
+  assert.ok(!movesB.data.some((row) => row.ingredient?.name === "D1 Maize"));
+  assert.ok(!movesB.data.some((row) => row.finishedGood?.name === "Feed — Rabbitry"));
+
+  const adminGoods = await admin.json("GET", "/api/feed/finished-goods");
+  const feedMillGood = adminGoods.data.find((row) => row.name === "Feed — Feed Mill");
+  assert.ok(feedMillGood, "the feed mill finished good should exist");
+  const adminUsers = await admin.json("GET", "/api/users");
+  const adminUser = adminUsers.data.find((row) => row.email === ADMIN.email);
+  assert.ok(adminUser);
+
+  const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  let indirect;
+  try {
+    indirect = await prisma.stockMovement.create({
+      data: {
+        kind: "FINISHED_IN",
+        finishedGoodId: feedMillGood.id,
+        divisionId: null,
+        quantity: 7,
+        unit: "kg",
+        recordedById: adminUser.id
+      }
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  const movesAAfter = await clientA.json("GET", "/api/feed/stock-movements");
+  assert.ok(
+    !movesAAfter.data.some((row) => row.id === indirect.id),
+    "an indirect movement must not leak through a finished good in another division"
+  );
+  const movesBAfter = await clientB.json("GET", "/api/feed/stock-movements");
+  assert.ok(movesBAfter.data.some((row) => row.id === indirect.id), "the owning division must see it");
+
+  const indirectForA = await clientA.json("GET", `/api/feed/stock-movements?finishedGoodId=${feedMillGood.id}`);
+  assert.equal(indirectForA.status, 403);
+  const indirectForB = await clientB.json("GET", `/api/feed/stock-movements?finishedGoodId=${feedMillGood.id}`);
+  assert.equal(indirectForB.status, 200);
+  assert.ok(indirectForB.data.some((row) => row.id === indirect.id));
+
+  const forbiddenStock = await clientA.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientB.data.id,
+    divisionId: feedMill.id,
+    kind: "INGREDIENT_IN",
+    quantity: 5
+  });
+  assert.equal(forbiddenStock.status, 403, "actor A must not record stock in division 2");
+
+  const supplier = await admin.json("POST", "/api/feed/suppliers", { name: "Org Wide Supplier" });
+  assert.equal(supplier.status, 201);
+  const suppliersA = await clientA.json("GET", "/api/feed/suppliers");
+  assert.equal(suppliersA.status, 200);
+  assert.ok(suppliersA.data.some((row) => row.name === "Org Wide Supplier"), "organisation-wide suppliers stay visible");
+
+  const adminIngredients = await admin.json("GET", "/api/feed/ingredients");
+  const adminNames = adminIngredients.data.map((row) => row.name);
+  assert.ok(adminNames.includes("D1 Maize"));
+  assert.ok(adminNames.includes("D2 Maize"));
+});
