@@ -1,36 +1,31 @@
 # Handover — Rhema Farm OS MVP
 
-Status: implementation complete and locally verified. **Not pushed and not deployed.** The
-canonical GitHub repository could not be created with the available credential (see below).
+Status: implementation complete, pushed to the canonical repository on a dedicated branch, and
+verified by CI. **Not merged into `main` and not deployed.**
 
 ## 1. Repository and revision
 
 | Item | Value |
 | --- | --- |
-| Intended canonical remote | `https://github.com/Arkadia-Oversoul-Prism/rhema-farm-os.git` |
+| Canonical remote | `https://github.com/Arkadia-Oversoul-Prism/rhema-farm-os.git` (private) |
 | Local working tree | `/workspace/project/rhema-farm-os` |
-| Branch | `main` |
+| Delivered branch | `feat/rhema-farm-os-mvp` |
+| Pull request | #1 |
 | Foundation commit | `ca20119a3c23ba87acca1115d2b35a9c727e1c22` |
-| Starting point | Empty directory; no prior repository existed |
+| Handover commit | `f1f4f2a` |
+| Branch head (CI green) | `84e9337` |
+| Starting point | Empty directory; the repository later received the contract document on `main` |
 
-Repository creation was attempted with both available credentials:
+The available credential could not create an organisation repository
+(`Resource not accessible by integration (createRepository)`; the token is not an organisation
+member), so no personal-account workaround or differently named repository was used. An
+organisation owner created the private repository on 2026-12-12 with the contract document on
+`main`.
 
-- `gh repo create Arkadia-Oversoul-Prism/rhema-farm-os --private` →
-  `GraphQL: Resource not accessible by integration (createRepository)`
-- `POST /orgs/Arkadia-Oversoul-Prism/repos` → `404 Not Found`
-- The token has `admin` on existing repositories but `viewer.organizations` is empty, so it is
-  not an organisation member with repository-creation rights.
-- `GITHUB_PERSONAL_ACCESS_TOKEN` returns `401 Bad credentials`.
-
-Per the directive, no personal-account workaround or differently named repository was used. The
-complete implementation is committed locally and can be pushed unchanged once an organisation
-owner grants repository-creation rights or creates the empty private repository:
-
-```bash
-cd /workspace/project/rhema-farm-os
-git remote add origin https://github.com/Arkadia-Oversoul-Prism/rhema-farm-os.git
-git push -u origin main
-```
+The implementation branch was rebased onto that history by a merge commit (not a rewrite), so
+`RHEMA-FARM-OS-MVP-001.md` is preserved, and the branch was pushed. CI run `48914333657`
+completed successfully: typecheck, build, unit tests and end-to-end tests all passed on
+PostgreSQL 16.
 
 ## 2. Engineering hours
 
@@ -144,7 +139,7 @@ Backups must be stored encrypted and off the application server. The scripts are
 
 ## 11. Deployment steps (require separate authorisation)
 
-1. Create the private repository and push `main` (command in section 1).
+1. Review and merge PR #1 into `main` (human authorisation required).
 2. Provision PostgreSQL 16 and a Node.js host; set `DATABASE_URL`, a 32+ byte `AUTH_SECRET`,
    `AUTH_URL`, `AUTH_TRUST_HOST=true`, a persistent `MEDIA_ROOT`.
 3. `npm ci && npm run db:deploy && npm run db:seed && npm run build && npm start`.
@@ -155,7 +150,7 @@ Backups must be stored encrypted and off the application server. The scripts are
 
 ## 12. Remaining before operational acceptance
 
-- Push the repository and obtain a green CI run.
+- Review and merge PR #1 after human review.
 - Replace seed credentials with real onboarding for Prestige and Praise.
 - Complete a physical stock reconciliation and record it as an explicit adjustment.
 - Verify asset ownership records with management.
