@@ -386,6 +386,7 @@ export async function addStockAction(formData: FormData): Promise<never> {
   return submit("/operations/feed", () =>
     feed.recordIngredientStock(actor, {
       ingredientId: text(formData, "ingredientId"),
+      divisionId: text(formData, "divisionId"),
       kind: text(formData, "kind"),
       quantity: number(formData, "quantity"),
       notes: text(formData, "notes")

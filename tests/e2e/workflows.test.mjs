@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { ADMIN, MANAGER, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
+import { PrismaClient } from "@prisma/client";
+import { ADMIN, MANAGER, TEST_DATABASE_URL, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
 
 const PORT = Number(process.env.TEST_PORT || 3210);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -627,4 +628,157 @@ test("I. mobile pages render for the operations manager and management", async (
   const anonymousHome = await anonymous.request("/");
   assert.ok([302, 307].includes(anonymousHome.status), "anonymous visitors should be sent to sign in");
   assert.match(anonymousHome.headers.get("location") ?? "", /\/login/);
+});
+
+test("J. feed inventory is isolated by division, including indirect stock movements", async () => {
+  const rabbitry = division("RAB");
+  const feedMill = division("FEED");
+
+  const actorA = await admin.json("POST", "/api/users", {
+    name: "Actor A",
+    email: "actor-a@test.local",
+    password: "actor-a-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rabbitry.id]
+  });
+  assert.equal(actorA.status, 201, JSON.stringify(actorA.data));
+  const actorB = await admin.json("POST", "/api/users", {
+    name: "Actor B",
+    email: "actor-b@test.local",
+    password: "actor-b-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [feedMill.id]
+  });
+  assert.equal(actorB.status, 201, JSON.stringify(actorB.data));
+
+  const clientA = createCookieClient(BASE);
+  const clientB = createCookieClient(BASE);
+  assert.equal((await clientA.signIn("actor-a@test.local", "actor-a-password-123")).authenticated, true);
+  assert.equal((await clientB.signIn("actor-b@test.local", "actor-b-password-123")).authenticated, true);
+
+  const ingredientA = await clientA.json("POST", "/api/feed/ingredients", { name: "D1 Maize" });
+  assert.equal(ingredientA.status, 201);
+  const ingredientB = await clientB.json("POST", "/api/feed/ingredients", { name: "D2 Maize" });
+  assert.equal(ingredientB.status, 201);
+
+  const stockA = await clientA.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientA.data.id,
+    divisionId: rabbitry.id,
+    kind: "INGREDIENT_IN",
+    quantity: 50
+  });
+  assert.equal(stockA.status, 201, JSON.stringify(stockA.data));
+  const stockB = await clientB.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientB.data.id,
+    divisionId: feedMill.id,
+    kind: "INGREDIENT_IN",
+    quantity: 40
+  });
+  assert.equal(stockB.status, 201, JSON.stringify(stockB.data));
+
+  const batchA = await clientA.json("POST", "/api/feed/batches", {
+    divisionId: rabbitry.id,
+    items: [{ ingredientId: ingredientA.data.id, quantity: 5 }]
+  });
+  assert.equal(batchA.status, 201, JSON.stringify(batchA.data));
+  const batchB = await clientB.json("POST", "/api/feed/batches", {
+    divisionId: feedMill.id,
+    items: [{ ingredientId: ingredientB.data.id, quantity: 5 }]
+  });
+  assert.equal(batchB.status, 201, JSON.stringify(batchB.data));
+
+  const completedA = await clientA.json("POST", `/api/feed/batches/${batchA.data.id}/complete`, { outputKg: 10 });
+  assert.equal(completedA.status, 200, JSON.stringify(completedA.data));
+  const completedB = await clientB.json("POST", `/api/feed/batches/${batchB.data.id}/complete`, { outputKg: 10 });
+  assert.equal(completedB.status, 200, JSON.stringify(completedB.data));
+
+  const ingredientsA = await clientA.json("GET", "/api/feed/ingredients");
+  const namesA = ingredientsA.data.map((row) => row.name);
+  assert.ok(namesA.includes("D1 Maize"));
+  assert.ok(!namesA.includes("D2 Maize"), "actor A must not see division 2 ingredients");
+
+  const ingredientsB = await clientB.json("GET", "/api/feed/ingredients");
+  const namesB = ingredientsB.data.map((row) => row.name);
+  assert.ok(namesB.includes("D2 Maize"));
+  assert.ok(!namesB.includes("D1 Maize"), "actor B must not see division 1 ingredients");
+
+  const goodsA = await clientA.json("GET", "/api/feed/finished-goods");
+  const goodsANames = goodsA.data.map((row) => row.name);
+  assert.ok(goodsANames.includes("Feed — Rabbitry"));
+  assert.ok(!goodsANames.includes("Feed — Feed Mill"), "actor A must not see division 2 finished stock");
+
+  const goodsB = await clientB.json("GET", "/api/feed/finished-goods");
+  const goodsBNames = goodsB.data.map((row) => row.name);
+  assert.ok(goodsBNames.includes("Feed — Feed Mill"));
+  assert.ok(!goodsBNames.includes("Feed — Rabbitry"), "actor B must not see division 1 finished stock");
+
+  const movesA = await clientA.json("GET", "/api/feed/stock-movements");
+  assert.ok(movesA.data.length > 0);
+  assert.ok(!movesA.data.some((row) => row.ingredient?.name === "D2 Maize"));
+  assert.ok(!movesA.data.some((row) => row.finishedGood?.name === "Feed — Feed Mill"));
+  assert.ok(
+    movesA.data.every((row) => row.divisionId === rabbitry.id || (row.divisionId === null && row.finishedGoodId === null)),
+    "actor A must only see division 1 or genuinely organisation-wide movements"
+  );
+
+  const movesB = await clientB.json("GET", "/api/feed/stock-movements");
+  assert.ok(!movesB.data.some((row) => row.ingredient?.name === "D1 Maize"));
+  assert.ok(!movesB.data.some((row) => row.finishedGood?.name === "Feed — Rabbitry"));
+
+  const adminGoods = await admin.json("GET", "/api/feed/finished-goods");
+  const feedMillGood = adminGoods.data.find((row) => row.name === "Feed — Feed Mill");
+  assert.ok(feedMillGood, "the feed mill finished good should exist");
+  const adminUsers = await admin.json("GET", "/api/users");
+  const adminUser = adminUsers.data.find((row) => row.email === ADMIN.email);
+  assert.ok(adminUser);
+
+  const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  let indirect;
+  try {
+    indirect = await prisma.stockMovement.create({
+      data: {
+        kind: "FINISHED_IN",
+        finishedGoodId: feedMillGood.id,
+        divisionId: null,
+        quantity: 7,
+        unit: "kg",
+        recordedById: adminUser.id
+      }
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  const movesAAfter = await clientA.json("GET", "/api/feed/stock-movements");
+  assert.ok(
+    !movesAAfter.data.some((row) => row.id === indirect.id),
+    "an indirect movement must not leak through a finished good in another division"
+  );
+  const movesBAfter = await clientB.json("GET", "/api/feed/stock-movements");
+  assert.ok(movesBAfter.data.some((row) => row.id === indirect.id), "the owning division must see it");
+
+  const indirectForA = await clientA.json("GET", `/api/feed/stock-movements?finishedGoodId=${feedMillGood.id}`);
+  assert.equal(indirectForA.status, 403);
+  const indirectForB = await clientB.json("GET", `/api/feed/stock-movements?finishedGoodId=${feedMillGood.id}`);
+  assert.equal(indirectForB.status, 200);
+  assert.ok(indirectForB.data.some((row) => row.id === indirect.id));
+
+  const forbiddenStock = await clientA.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredientB.data.id,
+    divisionId: feedMill.id,
+    kind: "INGREDIENT_IN",
+    quantity: 5
+  });
+  assert.equal(forbiddenStock.status, 403, "actor A must not record stock in division 2");
+
+  const supplier = await admin.json("POST", "/api/feed/suppliers", { name: "Org Wide Supplier" });
+  assert.equal(supplier.status, 201);
+  const suppliersA = await clientA.json("GET", "/api/feed/suppliers");
+  assert.equal(suppliersA.status, 200);
+  assert.ok(suppliersA.data.some((row) => row.name === "Org Wide Supplier"), "organisation-wide suppliers stay visible");
+
+  const adminIngredients = await admin.json("GET", "/api/feed/ingredients");
+  const adminNames = adminIngredients.data.map((row) => row.name);
+  assert.ok(adminNames.includes("D1 Maize"));
+  assert.ok(adminNames.includes("D2 Maize"));
 });

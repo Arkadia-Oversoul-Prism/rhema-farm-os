@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ApiError } from "./errors";
 
@@ -48,6 +48,10 @@ export async function saveUpload(file: File): Promise<StoredMedia> {
     size: file.size,
     filename: path.basename(file.name || `upload.${extension}`).slice(0, 120)
   };
+}
+
+export async function deleteStored(key: string): Promise<void> {
+  await rm(path.join(mediaRoot(), key), { force: true });
 }
 
 export async function readStored(key: string): Promise<Buffer> {

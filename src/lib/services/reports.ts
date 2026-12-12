@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound, startOfDay, endOfDay } from "./common";
@@ -71,36 +71,37 @@ export async function createDailyReport(actor: Actor, input: unknown) {
   }
 
   const reportDate = data.reportDate ? parseDate(data.reportDate, "reportDate") : new Date();
-  const report = await prisma.dailyReport.create({
-    data: {
-      divisionId: data.divisionId,
-      locationId: data.locationId ?? null,
-      authorId: actor.id,
-      reportDate,
-      workCompleted: data.workCompleted,
-      productionNotes: data.productionNotes,
-      births: data.births,
-      mortality: data.mortality,
-      healthIssues: data.healthIssues,
-      waterPowerIncidents: data.waterPowerIncidents,
-      ordersDeliveries: data.ordersDeliveries,
-      suppliesRequired: data.suppliesRequired,
-      outstandingProblems: data.outstandingProblems,
-      notes: data.notes,
-      media: { connect: mediaIds.map((id) => ({ id })) }
-    },
-    include: { media: true }
-  });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "daily_report.submit",
-    entityType: "DailyReport",
-    entityId: report.id,
-    divisionId: report.divisionId,
-    context: { reportDate: report.reportDate.toISOString(), media: mediaIds.length }
-  });
-  return report;
+  return withAudit(
+    (tx) =>
+      tx.dailyReport.create({
+        data: {
+          divisionId: data.divisionId,
+          locationId: data.locationId ?? null,
+          authorId: actor.id,
+          reportDate,
+          workCompleted: data.workCompleted,
+          productionNotes: data.productionNotes,
+          births: data.births,
+          mortality: data.mortality,
+          healthIssues: data.healthIssues,
+          waterPowerIncidents: data.waterPowerIncidents,
+          ordersDeliveries: data.ordersDeliveries,
+          suppliesRequired: data.suppliesRequired,
+          outstandingProblems: data.outstandingProblems,
+          notes: data.notes,
+          media: { connect: mediaIds.map((id) => ({ id })) }
+        },
+        include: { media: true }
+      }),
+    (report) => ({
+      actorId: actor.id,
+      action: "daily_report.submit",
+      entityType: "DailyReport",
+      entityId: report.id,
+      divisionId: report.divisionId,
+      context: { reportDate: report.reportDate.toISOString(), media: mediaIds.length }
+    })
+  );
 }
 
 export const reportFilter = z.object({
@@ -149,15 +150,16 @@ export async function reviewDailyReport(actor: Actor, reportId: string) {
     throw new ApiError(403, "Only management can review reports.");
   }
   const report = requireFound(await prisma.dailyReport.findUnique({ where: { id: reportId } }), "Report not found.");
-  const updated = await prisma.dailyReport.update({ where: { id: report.id }, data: { status: "REVIEWED" } });
-  await recordAudit({
-    actorId: actor.id,
-    action: "daily_report.review",
-    entityType: "DailyReport",
-    entityId: report.id,
-    divisionId: report.divisionId
-  });
-  return updated;
+  return withAudit(
+    (tx) => tx.dailyReport.update({ where: { id: report.id }, data: { status: "REVIEWED" } }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "daily_report.review",
+      entityType: "DailyReport",
+      entityId: report.id,
+      divisionId: report.divisionId
+    })
+  );
 }
 
 export const taskInput = z.object({
@@ -172,25 +174,27 @@ export async function createTask(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to create tasks.");
   const data = taskInput.parse(input);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  const task = await prisma.task.create({
-    data: {
-      divisionId: data.divisionId,
-      title: data.title,
-      description: data.description,
-      dueAt: data.dueAt ? parseDate(data.dueAt, "dueAt") : null,
-      assignedToId: data.assignedToId,
-      createdById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "task.create",
-    entityType: "Task",
-    entityId: task.id,
-    divisionId: task.divisionId,
-    context: { title: task.title }
-  });
-  return task;
+  return withAudit(
+    (tx) =>
+      tx.task.create({
+        data: {
+          divisionId: data.divisionId,
+          title: data.title,
+          description: data.description,
+          dueAt: data.dueAt ? parseDate(data.dueAt, "dueAt") : null,
+          assignedToId: data.assignedToId,
+          createdById: actor.id
+        }
+      }),
+    (task) => ({
+      actorId: actor.id,
+      action: "task.create",
+      entityType: "Task",
+      entityId: task.id,
+      divisionId: task.divisionId,
+      context: { title: task.title }
+    })
+  );
 }
 
 export async function listTasks(actor: Actor, divisionId?: string) {
@@ -210,16 +214,14 @@ export async function listTasks(actor: Actor, divisionId?: string) {
 export async function completeTask(actor: Actor, taskId: string) {
   const task = requireFound(await prisma.task.findUnique({ where: { id: taskId } }), "Task not found.");
   await assertDivisionAccess(actor, task.divisionId, "WRITE");
-  const updated = await prisma.task.update({
-    where: { id: task.id },
-    data: { status: "DONE", completedAt: new Date() }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "task.complete",
-    entityType: "Task",
-    entityId: task.id,
-    divisionId: task.divisionId
-  });
-  return updated;
+  return withAudit(
+    (tx) => tx.task.update({ where: { id: task.id }, data: { status: "DONE", completedAt: new Date() } }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "task.complete",
+      entityType: "Task",
+      entityId: task.id,
+      divisionId: task.divisionId
+    })
+  );
 }

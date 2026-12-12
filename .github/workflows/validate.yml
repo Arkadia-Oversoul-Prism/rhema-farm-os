@@ -25,6 +25,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://rhema:rhema@localhost:5432/rhema_farm_os_test?schema=public
       TEST_DATABASE_URL: postgresql://rhema:rhema@localhost:5432/rhema_farm_os_test?schema=public
+      ATOMIC_DATABASE_URL: postgresql://rhema:rhema@localhost:5432/rhema_farm_os_test?schema=public
+      BACKUP_TEST_ADMIN_URL: postgresql://rhema:rhema@localhost:5432/postgres
       AUTH_SECRET: ci-only-secret-replace-in-production-0123456789
       AUTH_URL: http://127.0.0.1:3210
       AUTH_TRUST_HOST: "true"
@@ -38,4 +40,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:unit
+      - run: npm run test:atomic
       - run: npm run test:e2e
+      - run: npm run test:backup

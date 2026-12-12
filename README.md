@@ -115,17 +115,24 @@ boundaries, ownership boundaries, financial integrity and page rendering.
 
 ## Backup and recovery
 
+A backup is one self-contained set: `database.dump`, `media.tar.gz`, `metadata.json` and
+`checksums.sha256`.
+
 ```bash
-DATABASE_URL=... ./scripts/backup.sh
-BACKUP_FILE=... DATABASE_URL=... ./scripts/restore.sh
+DATABASE_URL=... MEDIA_ROOT=/var/lib/rhema/media BACKUP_DIR=/var/backups/rhema ./scripts/backup.sh
+BACKUP_SET=/var/backups/rhema/rhema-farm-os-<stamp> DATABASE_URL=... MEDIA_ROOT=... ./scripts/restore.sh
 ```
 
-`backup.sh` writes a custom-format dump with a SHA-256 checksum and mode `0600`.
-`restore.sh` verifies the checksum and restores into the target database. A recovery drill was
-executed: a dump of the development database restored into a scratch database with identical
-counts (2 users, 5 divisions, 45 tables).
+`backup.sh` fails and removes a partial set if the dump or the media archive cannot be produced.
+`restore.sh` verifies every checksum, the metadata format, the dump's readability and the media
+archive before it runs any destructive command. It prints the target host and database (never the
+password) and requires the database name to be typed. Automated restores also need
+`RESTORE_CONFIRM=<database>` and `RESTORE_ALLOW_NON_PROD=1`, and are limited to database names
+ending in `_test`, `_restore`, `_scratch` or `_drill`.
 
-Store backups encrypted, off the application server, and test a restore before relying on them.
+`npm run test:backup` exercises the success path and every rejection path against disposable
+databases. Store backup sets encrypted, off the application server, and test a restore before
+relying on them.
 
 ## Deployment
 
@@ -136,7 +143,7 @@ Deployment requires separate human authorisation. When authorised:
    `MEDIA_ROOT` (persistent volume) and the `SEED_*` values for the first seed only.
 3. Run `npm ci`, `npm run db:deploy`, `npm run db:seed`, `npm run build`, `npm start`.
 4. Serve over HTTPS and restrict database network access.
-5. Configure scheduled `scripts/backup.sh` runs and store the dumps off the server.
+5. Configure scheduled `scripts/backup.sh` runs (database and media) and store the sets off the server.
 6. Remove or rotate the seed credentials after onboarding.
 
 Do not deploy to production from this repository without explicit authorisation.

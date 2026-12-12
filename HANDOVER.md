@@ -109,15 +109,20 @@ Not yet validated with Praise on a physical phone. That remains the decisive usa
 
 ## 8. Backup and recovery evidence
 
-`scripts/backup.sh` produced a custom-format dump with a SHA-256 checksum; `scripts/restore.sh`
-verified the checksum and restored into a scratch database. Result:
+A backup is one set containing the PostgreSQL dump, the `MEDIA_ROOT` archive, metadata and
+SHA-256 checksums. `npm run test:backup` (2026-12-12) passed 9 scenarios against disposable
+databases:
 
-```
-rhema_farm_os:          2 users, 5 divisions, 45 tables
-rhema_farm_os_restore:  2 users, 5 divisions, 45 tables
-```
+- backup set contains the dump, media archive, metadata and checksums
+- restore reproduces the media rows and identical media bytes
+- rejection of: missing media archive, invalid media checksum, missing dump, corrupt dump with a
+  matching checksum, missing checksum file, wrong target confirmation, automated restore without
+  the non-production flag
+- each rejection left the target database untouched (marker row and zero restored media)
 
-Backups must be stored encrypted and off the application server. The scripts are not yet scheduled.
+`restore.sh` verifies all components before running `pg_restore`, prints only host/database, and
+restricts automated restores to disposable database names. Backups must be stored encrypted and
+off the application server. The scripts are not yet scheduled.
 
 ## 9. Known defects and limitations
 
@@ -126,6 +131,8 @@ Backups must be stored encrypted and off the application server. The scripts are
 - Finance summaries are recorded figures, not audited accounts, and do not claim profit.
 - Feed recipes record versions but there is no version comparison UI.
 - No pagination beyond fixed limits; acceptable for the current volume.
+- Stock movements recorded before the division column existed are treated as organisation-wide;
+  new receipts, batch consumption and sales are attributed to a division.
 - The UI has not been exercised on a real handset or with real farm data.
 
 ## 10. Business data still requiring verification
@@ -144,7 +151,7 @@ Backups must be stored encrypted and off the application server. The scripts are
    `AUTH_URL`, `AUTH_TRUST_HOST=true`, a persistent `MEDIA_ROOT`.
 3. `npm ci && npm run db:deploy && npm run db:seed && npm run build && npm start`.
 4. Serve over HTTPS; restrict database network access.
-5. Schedule `scripts/backup.sh`; copy dumps off the server; test a restore.
+5. Schedule `scripts/backup.sh` (database and media); copy sets off the server; test a restore.
 6. Rotate the seed passwords after onboarding.
 7. Confirm CI (`validate.yml`) is green on the pushed commit.
 

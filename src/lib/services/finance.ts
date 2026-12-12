@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { withAudit } from "../audit";
 import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
@@ -22,15 +22,16 @@ export const categoryInput = z.object({
 export async function createCategory(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
   const data = categoryInput.parse(input);
-  const category = await prisma.financialCategory.create({ data });
-  await recordAudit({
-    actorId: actor.id,
-    action: "finance.category.create",
-    entityType: "FinancialCategory",
-    entityId: category.id,
-    context: { name: category.name, type: category.type }
-  });
-  return category;
+  return withAudit(
+    (tx) => tx.financialCategory.create({ data }),
+    (category) => ({
+      actorId: actor.id,
+      action: "finance.category.create",
+      entityType: "FinancialCategory",
+      entityId: category.id,
+      context: { name: category.name, type: category.type }
+    })
+  );
 }
 
 export async function listAccounts(actor: Actor) {
@@ -66,11 +67,6 @@ export async function createTransaction(actor: Actor, input: unknown) {
     await assertDivisionAccess(actor, data.divisionId, "WRITE");
   }
 
-  const account = data.accountId
-    ? requireFound(await prisma.financialAccount.findUnique({ where: { id: data.accountId } }), "Account not found.")
-    : (await prisma.financialAccount.findFirst({ where: { kind: "BUSINESS" } })) ??
-      (await prisma.financialAccount.create({ data: { name: "Business Account", kind: "BUSINESS" } }));
-
   if (data.categoryId) {
     const category = requireFound(await prisma.financialCategory.findUnique({ where: { id: data.categoryId } }), "Category not found.");
     if (category.type !== data.type) throw new ApiError(400, "The category does not match the transaction type.");
@@ -88,33 +84,40 @@ export async function createTransaction(actor: Actor, input: unknown) {
     }
   }
 
-  const transaction = await prisma.transaction.create({
-    data: {
-      accountId: account.id,
-      categoryId: data.categoryId,
-      divisionId: data.divisionId,
-      type: data.type,
-      amount: data.amount,
-      currency: (data.currency ?? "NGN").toUpperCase(),
-      occurredAt,
-      method: data.method ?? "CASH",
-      description: data.description,
-      customerId: data.customerId,
-      supplierId: data.supplierId,
-      orderId: data.orderId,
-      recordedById: actor.id,
-      evidence: { connect: evidenceIds.map((id) => ({ id })) }
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "finance.transaction.create",
-    entityType: "Transaction",
-    entityId: transaction.id,
-    divisionId: transaction.divisionId,
-    context: { type: transaction.type, amount: data.amount, currency: transaction.currency }
-  });
-  return transaction;
+  return withAudit(
+    async (tx) => {
+      const account = data.accountId
+        ? requireFound(await tx.financialAccount.findUnique({ where: { id: data.accountId } }), "Account not found.")
+        : (await tx.financialAccount.findFirst({ where: { kind: "BUSINESS" } })) ??
+          (await tx.financialAccount.create({ data: { name: "Business Account", kind: "BUSINESS" } }));
+      return tx.transaction.create({
+        data: {
+          accountId: account.id,
+          categoryId: data.categoryId,
+          divisionId: data.divisionId,
+          type: data.type,
+          amount: data.amount,
+          currency: (data.currency ?? "NGN").toUpperCase(),
+          occurredAt,
+          method: data.method ?? "CASH",
+          description: data.description,
+          customerId: data.customerId,
+          supplierId: data.supplierId,
+          orderId: data.orderId,
+          recordedById: actor.id,
+          evidence: { connect: evidenceIds.map((id) => ({ id })) }
+        }
+      });
+    },
+    (transaction) => ({
+      actorId: actor.id,
+      action: "finance.transaction.create",
+      entityType: "Transaction",
+      entityId: transaction.id,
+      divisionId: transaction.divisionId,
+      context: { type: transaction.type, amount: data.amount, currency: transaction.currency }
+    })
+  );
 }
 
 export const transactionFilter = z.object({
@@ -174,19 +177,17 @@ export async function reviewTransaction(actor: Actor, transactionId: string, inp
     throw new ApiError(400, "Record how the transaction was verified.");
   }
   const transaction = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
-  const updated = await prisma.transaction.update({
-    where: { id: transaction.id },
-    data: { reviewStatus: data.reviewStatus }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "finance.transaction.review",
-    entityType: "Transaction",
-    entityId: transaction.id,
-    divisionId: transaction.divisionId,
-    context: { reviewStatus: updated.reviewStatus, note: data.note ?? null }
-  });
-  return updated;
+  return withAudit(
+    (tx) => tx.transaction.update({ where: { id: transaction.id }, data: { reviewStatus: data.reviewStatus } }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "finance.transaction.review",
+      entityType: "Transaction",
+      entityId: transaction.id,
+      divisionId: transaction.divisionId,
+      context: { reviewStatus: updated.reviewStatus, note: data.note ?? null }
+    })
+  );
 }
 
 export const reversalInput = z.object({
@@ -199,38 +200,41 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
   const data = reversalInput.parse(input);
   const original = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
   if (original.reversesTransactionId) throw new ApiError(409, "A reversal cannot itself be reversed.");
-  const already = await prisma.transaction.findFirst({ where: { reversesTransactionId: original.id } });
-  if (already) throw new ApiError(409, "This transaction has already been reversed.");
   if (original.divisionId && !hasOrgWideAccess(actor)) {
     await assertDivisionAccess(actor, original.divisionId, "WRITE");
   }
 
-  const reversal = await prisma.transaction.create({
-    data: {
-      accountId: original.accountId,
-      categoryId: original.categoryId,
+  return withAudit(
+    async (tx) => {
+      const already = await tx.transaction.findFirst({ where: { reversesTransactionId: original.id } });
+      if (already) throw new ApiError(409, "This transaction has already been reversed.");
+      return tx.transaction.create({
+        data: {
+          accountId: original.accountId,
+          categoryId: original.categoryId,
+          divisionId: original.divisionId,
+          type: original.type === "INCOME" ? "EXPENSE" : "INCOME",
+          amount: original.amount,
+          currency: original.currency,
+          occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
+          method: original.method,
+          description: `Reversal: ${original.description}`,
+          customerId: original.customerId,
+          supplierId: original.supplierId,
+          orderId: original.orderId,
+          reviewStatus: "RECORDED",
+          recordedById: actor.id,
+          reversesTransactionId: original.id
+        }
+      });
+    },
+    (reversal) => ({
+      actorId: actor.id,
+      action: "finance.transaction.reverse",
+      entityType: "Transaction",
+      entityId: reversal.id,
       divisionId: original.divisionId,
-      type: original.type === "INCOME" ? "EXPENSE" : "INCOME",
-      amount: original.amount,
-      currency: original.currency,
-      occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
-      method: original.method,
-      description: `Reversal: ${original.description}`,
-      customerId: original.customerId,
-      supplierId: original.supplierId,
-      orderId: original.orderId,
-      reviewStatus: "RECORDED",
-      recordedById: actor.id,
-      reversesTransactionId: original.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "finance.transaction.reverse",
-    entityType: "Transaction",
-    entityId: reversal.id,
-    divisionId: original.divisionId,
-    context: { reverses: original.id, amount: toNumber(original.amount), reason: data.reason }
-  });
-  return reversal;
+      context: { reverses: original.id, amount: toNumber(original.amount), reason: data.reason }
+    })
+  );
 }

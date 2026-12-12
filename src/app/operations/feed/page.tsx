@@ -106,6 +106,14 @@ export default async function FeedPage({
           <details>
             <summary>Record stock received or an adjustment</summary>
             <form action={addStockAction}>
+              <label htmlFor="stockDivision">Division</label>
+              <select id="stockDivision" name="divisionId" defaultValue={division?.id} required>
+                {divisions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
               <label htmlFor="stockIngredient">Ingredient</label>
               <select id="stockIngredient" name="ingredientId" required>
                 {ingredients.map((ingredient) => (

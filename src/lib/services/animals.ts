@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { recordAudit, withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
@@ -78,39 +78,41 @@ export async function createAnimal(actor: Actor, input: unknown) {
   await validateParentage(data.species, data.sireId, data.damId);
   const breedId = await resolveBreed(data.species, data.breedId, data.breedName);
 
-  const animal = await prisma.animal.create({
-    data: {
-      divisionId: data.divisionId,
-      locationId: data.locationId ?? null,
-      species: data.species,
-      tag: data.tag,
-      name: data.name,
-      breedId,
-      sex: data.sex ?? "UNKNOWN",
-      dateOfBirth: data.dateOfBirth ? parseDate(data.dateOfBirth, "dateOfBirth") : null,
-      status: data.status ?? "AVAILABLE",
-      isBreedingStock: data.isBreedingStock ?? false,
-      forSale: data.forSale ?? false,
-      price: data.price,
-      ownerType: data.ownerType ?? "UNKNOWN",
-      ownerName: data.ownerName,
-      custodianName: data.custodianName,
-      sireId: data.sireId,
-      damId: data.damId,
-      litterId: data.litterId,
-      notes: data.notes,
-      createdById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "animal.create",
-    entityType: "Animal",
-    entityId: animal.id,
-    divisionId: animal.divisionId,
-    context: { species: animal.species, tag: animal.tag }
-  });
-  return animal;
+  return withAudit(
+    (tx) =>
+      tx.animal.create({
+        data: {
+          divisionId: data.divisionId,
+          locationId: data.locationId ?? null,
+          species: data.species,
+          tag: data.tag,
+          name: data.name,
+          breedId,
+          sex: data.sex ?? "UNKNOWN",
+          dateOfBirth: data.dateOfBirth ? parseDate(data.dateOfBirth, "dateOfBirth") : null,
+          status: data.status ?? "AVAILABLE",
+          isBreedingStock: data.isBreedingStock ?? false,
+          forSale: data.forSale ?? false,
+          price: data.price,
+          ownerType: data.ownerType ?? "UNKNOWN",
+          ownerName: data.ownerName,
+          custodianName: data.custodianName,
+          sireId: data.sireId,
+          damId: data.damId,
+          litterId: data.litterId,
+          notes: data.notes,
+          createdById: actor.id
+        }
+      }),
+    (animal) => ({
+      actorId: actor.id,
+      action: "animal.create",
+      entityType: "Animal",
+      entityId: animal.id,
+      divisionId: animal.divisionId,
+      context: { species: animal.species, tag: animal.tag }
+    })
+  );
 }
 
 export const animalUpdateInput = animalInput.partial().omit({ divisionId: true });
@@ -134,37 +136,39 @@ export async function updateAnimal(actor: Actor, animalId: string, input: unknow
   await validateParentage(animal.species, data.sireId, data.damId);
   const breedId = await resolveBreed(animal.species, data.breedId, data.breedName);
 
-  const updated = await prisma.animal.update({
-    where: { id: animal.id },
-    data: {
-      locationId: data.locationId === undefined ? undefined : data.locationId,
-      tag: data.tag,
-      name: data.name,
-      breedId,
-      sex: data.sex,
-      dateOfBirth: data.dateOfBirth ? parseDate(data.dateOfBirth, "dateOfBirth") : undefined,
-      status: data.status,
-      isBreedingStock: data.isBreedingStock,
-      forSale: data.forSale,
-      price: data.price,
-      ownerType: data.ownerType,
-      ownerName: data.ownerName,
-      custodianName: data.custodianName,
-      sireId: data.sireId,
-      damId: data.damId,
-      litterId: data.litterId,
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "animal.update",
-    entityType: "Animal",
-    entityId: updated.id,
-    divisionId: updated.divisionId,
-    context: { fields: Object.keys(data) }
-  });
-  return updated;
+  return withAudit(
+    (tx) =>
+      tx.animal.update({
+        where: { id: animal.id },
+        data: {
+          locationId: data.locationId === undefined ? undefined : data.locationId,
+          tag: data.tag,
+          name: data.name,
+          breedId,
+          sex: data.sex,
+          dateOfBirth: data.dateOfBirth ? parseDate(data.dateOfBirth, "dateOfBirth") : undefined,
+          status: data.status,
+          isBreedingStock: data.isBreedingStock,
+          forSale: data.forSale,
+          price: data.price,
+          ownerType: data.ownerType,
+          ownerName: data.ownerName,
+          custodianName: data.custodianName,
+          sireId: data.sireId,
+          damId: data.damId,
+          litterId: data.litterId,
+          notes: data.notes
+        }
+      }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "animal.update",
+      entityType: "Animal",
+      entityId: updated.id,
+      divisionId: updated.divisionId,
+      context: { fields: Object.keys(data) }
+    })
+  );
 }
 
 export const animalFilter = z.object({
@@ -236,27 +240,29 @@ export async function recordHealthEvent(actor: Actor, animalId: string, input: u
   await assertDivisionAccess(actor, animal.divisionId, "WRITE");
   const data = healthInput.parse(input);
 
-  const event = await prisma.healthEvent.create({
-    data: {
-      animalId: animal.id,
-      type: data.type,
-      occurredAt: parseDate(data.occurredAt, "occurredAt"),
-      description: data.description,
-      treatment: data.treatment,
-      vetName: data.vetName,
-      cost: data.cost,
-      recordedById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "animal.health.record",
-    entityType: "HealthEvent",
-    entityId: event.id,
-    divisionId: animal.divisionId,
-    context: { animalId: animal.id, type: event.type }
-  });
-  return event;
+  return withAudit(
+    (tx) =>
+      tx.healthEvent.create({
+        data: {
+          animalId: animal.id,
+          type: data.type,
+          occurredAt: parseDate(data.occurredAt, "occurredAt"),
+          description: data.description,
+          treatment: data.treatment,
+          vetName: data.vetName,
+          cost: data.cost,
+          recordedById: actor.id
+        }
+      }),
+    (event) => ({
+      actorId: actor.id,
+      action: "animal.health.record",
+      entityType: "HealthEvent",
+      entityId: event.id,
+      divisionId: animal.divisionId,
+      context: { animalId: animal.id, type: event.type }
+    })
+  );
 }
 
 export const movementInput = z.object({
@@ -277,29 +283,33 @@ export async function recordMovement(actor: Actor, animalId: string, input: unkn
     if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
 
-  const movement = await prisma.animalMovement.create({
-    data: {
-      animalId: animal.id,
-      fromLocationId: data.fromLocationId ?? animal.locationId,
-      toLocationId: data.toLocationId,
-      reason: data.reason,
-      occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
-      recordedById: actor.id,
-      notes: data.notes
-    }
-  });
-  if (data.toLocationId) {
-    await prisma.animal.update({ where: { id: animal.id }, data: { locationId: data.toLocationId } });
-  }
-  await recordAudit({
-    actorId: actor.id,
-    action: "animal.move",
-    entityType: "AnimalMovement",
-    entityId: movement.id,
-    divisionId: animal.divisionId,
-    context: { animalId: animal.id, toLocationId: data.toLocationId ?? null }
-  });
-  return movement;
+  return withAudit(
+    async (tx) => {
+      const movement = await tx.animalMovement.create({
+        data: {
+          animalId: animal.id,
+          fromLocationId: data.fromLocationId ?? animal.locationId,
+          toLocationId: data.toLocationId,
+          reason: data.reason,
+          occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
+          recordedById: actor.id,
+          notes: data.notes
+        }
+      });
+      if (data.toLocationId) {
+        await tx.animal.update({ where: { id: animal.id }, data: { locationId: data.toLocationId } });
+      }
+      return movement;
+    },
+    (movement) => ({
+      actorId: actor.id,
+      action: "animal.move",
+      entityType: "AnimalMovement",
+      entityId: movement.id,
+      divisionId: animal.divisionId,
+      context: { animalId: animal.id, toLocationId: data.toLocationId ?? null }
+    })
+  );
 }
 
 export const breedingInput = z.object({
@@ -320,29 +330,31 @@ export async function createBreedingEvent(actor: Actor, input: unknown) {
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
   await validateParentage(data.species, data.sireId, data.damId);
 
-  const event = await prisma.breedingEvent.create({
-    data: {
-      divisionId: data.divisionId,
-      species: data.species,
-      damId: data.damId,
-      sireId: data.sireId,
-      occurredAt: parseDate(data.occurredAt, "occurredAt"),
-      method: data.method,
-      status: data.status ?? "PLANNED",
-      expectedBirthAt: data.expectedBirthAt ? parseDate(data.expectedBirthAt, "expectedBirthAt") : null,
-      notes: data.notes,
-      recordedById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "breeding.create",
-    entityType: "BreedingEvent",
-    entityId: event.id,
-    divisionId: event.divisionId,
-    context: { species: event.species, damId: event.damId, sireId: event.sireId }
-  });
-  return event;
+  return withAudit(
+    (tx) =>
+      tx.breedingEvent.create({
+        data: {
+          divisionId: data.divisionId,
+          species: data.species,
+          damId: data.damId,
+          sireId: data.sireId,
+          occurredAt: parseDate(data.occurredAt, "occurredAt"),
+          method: data.method,
+          status: data.status ?? "PLANNED",
+          expectedBirthAt: data.expectedBirthAt ? parseDate(data.expectedBirthAt, "expectedBirthAt") : null,
+          notes: data.notes,
+          recordedById: actor.id
+        }
+      }),
+    (event) => ({
+      actorId: actor.id,
+      action: "breeding.create",
+      entityType: "BreedingEvent",
+      entityId: event.id,
+      divisionId: event.divisionId,
+      context: { species: event.species, damId: event.damId, sireId: event.sireId }
+    })
+  );
 }
 
 export async function listBreedingEvents(actor: Actor, divisionId?: string) {
@@ -440,17 +452,20 @@ export async function createLitter(actor: Actor, input: unknown) {
         }
       });
     }
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "litter.create",
+        entityType: "Litter",
+        entityId: created.id,
+        divisionId: created.divisionId,
+        context: { totalBorn: created.totalBorn, bornAlive: created.bornAlive, stillborn: created.stillborn }
+      },
+      tx
+    );
     return created;
   });
 
-  await recordAudit({
-    actorId: actor.id,
-    action: "litter.create",
-    entityType: "Litter",
-    entityId: litter.id,
-    divisionId: litter.divisionId,
-    context: { totalBorn: litter.totalBorn, bornAlive: litter.bornAlive, stillborn: litter.stillborn }
-  });
   return litter;
 }
 
@@ -474,28 +489,30 @@ export async function createAnimalGroup(actor: Actor, input: unknown) {
     const location = requireFound(await prisma.location.findUnique({ where: { id: data.locationId } }), "Location not found.");
     if (location.divisionId !== data.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
-  const group = await prisma.animalGroup.create({
-    data: {
-      divisionId: data.divisionId,
-      locationId: data.locationId,
-      species: data.species,
-      label: data.label,
-      count: data.count,
-      avgWeightKg: data.avgWeightKg,
-      availableForSale: data.availableForSale ?? false,
-      pricePerUnit: data.pricePerUnit,
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "animal_group.create",
-    entityType: "AnimalGroup",
-    entityId: group.id,
-    divisionId: group.divisionId,
-    context: { label: group.label, count: group.count }
-  });
-  return group;
+  return withAudit(
+    (tx) =>
+      tx.animalGroup.create({
+        data: {
+          divisionId: data.divisionId,
+          locationId: data.locationId,
+          species: data.species,
+          label: data.label,
+          count: data.count,
+          avgWeightKg: data.avgWeightKg,
+          availableForSale: data.availableForSale ?? false,
+          pricePerUnit: data.pricePerUnit,
+          notes: data.notes
+        }
+      }),
+    (group) => ({
+      actorId: actor.id,
+      action: "animal_group.create",
+      entityType: "AnimalGroup",
+      entityId: group.id,
+      divisionId: group.divisionId,
+      context: { label: group.label, count: group.count }
+    })
+  );
 }
 
 export async function listAnimalGroups(actor: Actor, divisionId?: string) {

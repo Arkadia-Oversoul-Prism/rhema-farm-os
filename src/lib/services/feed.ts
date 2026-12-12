@@ -1,16 +1,44 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { recordAudit, withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, sumByKind, withSerializable } from "./common";
 import { parseDate } from "../http";
 import type { Prisma } from "@prisma/client";
 
-async function ingredientBalance(tx: Prisma.TransactionClient, ingredientId: string): Promise<number> {
-  const rows = await tx.stockMovement.findMany({ where: { ingredientId }, select: { kind: true, quantity: true } });
+async function ingredientBalance(
+  tx: Prisma.TransactionClient,
+  ingredientId: string,
+  divisionId?: string
+): Promise<number> {
+  const rows = await tx.stockMovement.findMany({
+    where: {
+      ingredientId,
+      ...(divisionId ? { OR: [{ divisionId }, { divisionId: null }] } : {})
+    },
+    select: { kind: true, quantity: true }
+  });
   return sumByKind(rows, ["INGREDIENT_IN", "ADJUSTMENT"], ["INGREDIENT_OUT"]);
+}
+
+/**
+ * Stock is visible when it belongs to a division the actor can read, or when it
+ * is genuinely organisation-wide. A movement with no division is resolved
+ * through its finished good, so indirect records cannot leak another division.
+ */
+async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput | null> {
+  const ids = await visibleDivisionIds(actor);
+  if (ids === null) return null;
+  return {
+    OR: [
+      { divisionId: { in: ids } },
+      { divisionId: null, ingredientId: { not: null }, finishedGoodId: null },
+      { divisionId: null, finishedGood: { is: { divisionId: { in: ids } } } },
+      { divisionId: null, finishedGood: { is: { divisionId: null } } }
+    ]
+  };
 }
 
 export async function finishedGoodBalance(finishedGoodId: string): Promise<number> {
@@ -32,13 +60,21 @@ export const supplierInput = z.object({
 export async function createSupplier(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record suppliers.");
   const data = supplierInput.parse(input);
-  const supplier = await prisma.supplier.create({ data });
-  await recordAudit({ actorId: actor.id, action: "supplier.create", entityType: "Supplier", entityId: supplier.id, context: { name: supplier.name } });
-  return supplier;
+  return withAudit(
+    (tx) => tx.supplier.create({ data }),
+    (supplier) => ({
+      actorId: actor.id,
+      action: "supplier.create",
+      entityType: "Supplier",
+      entityId: supplier.id,
+      context: { name: supplier.name }
+    })
+  );
 }
 
 export async function listSuppliers(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view suppliers.");
+  // Suppliers are organisation-wide master data, not division inventory.
   return prisma.supplier.findMany({ orderBy: { name: "asc" } });
 }
 
@@ -54,42 +90,51 @@ export async function createIngredient(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record ingredients.");
   const data = ingredientInput.parse(input);
   if (data.supplierId) requireFound(await prisma.supplier.findUnique({ where: { id: data.supplierId } }), "Supplier not found.");
-  const ingredient = await prisma.ingredient.create({
-    data: {
-      name: data.name,
-      unit: data.unit ?? "kg",
-      reorderLevel: data.reorderLevel,
-      supplierId: data.supplierId,
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "ingredient.create",
-    entityType: "Ingredient",
-    entityId: ingredient.id,
-    context: { name: ingredient.name, unit: ingredient.unit }
-  });
-  return ingredient;
+  return withAudit(
+    (tx) =>
+      tx.ingredient.create({
+        data: {
+          name: data.name,
+          unit: data.unit ?? "kg",
+          reorderLevel: data.reorderLevel,
+          supplierId: data.supplierId,
+          notes: data.notes
+        }
+      }),
+    (ingredient) => ({
+      actorId: actor.id,
+      action: "ingredient.create",
+      entityType: "Ingredient",
+      entityId: ingredient.id,
+      context: { name: ingredient.name, unit: ingredient.unit }
+    })
+  );
 }
 
 export async function listIngredients(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view ingredients.");
-  const ingredients = await prisma.ingredient.findMany({ orderBy: { name: "asc" }, include: { supplier: true } });
-  const balances = await Promise.all(
+  const visibility = await movementVisibility(actor);
+  const ingredients = await prisma.ingredient.findMany({
+    where: visibility
+      ? { OR: [{ movements: { none: {} } }, { movements: { some: visibility } }] }
+      : {},
+    orderBy: { name: "asc" },
+    include: { supplier: true }
+  });
+  return Promise.all(
     ingredients.map(async (ingredient) => {
       const rows = await prisma.stockMovement.findMany({
-        where: { ingredientId: ingredient.id },
+        where: { ingredientId: ingredient.id, ...(visibility ?? {}) },
         select: { kind: true, quantity: true }
       });
       return { ...ingredient, balance: sumByKind(rows, ["INGREDIENT_IN", "ADJUSTMENT"], ["INGREDIENT_OUT"]) };
     })
   );
-  return balances;
 }
 
 export const stockInput = z.object({
   ingredientId: z.string().min(1),
+  divisionId: z.string().optional(),
   kind: z.enum(["INGREDIENT_IN", "ADJUSTMENT"]),
   quantity: z.coerce.number().refine((value) => value !== 0, "Quantity must not be zero."),
   unit: z.string().trim().max(20).optional(),
@@ -101,19 +146,21 @@ export async function recordIngredientStock(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to change ingredient stock.");
   const data = stockInput.parse(input);
   const ingredient = requireFound(await prisma.ingredient.findUnique({ where: { id: data.ingredientId } }), "Ingredient not found.");
+  if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
   if (data.kind === "ADJUSTMENT" && !data.notes) {
     throw new ApiError(400, "Explain the reason for a stock adjustment.");
   }
 
-  const movement = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     if (data.kind === "ADJUSTMENT" && data.quantity < 0) {
-      const balance = await ingredientBalance(tx, ingredient.id);
+      const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
       if (balance + data.quantity < 0) throw new ApiError(400, "The adjustment would make stock negative.");
     }
-    return tx.stockMovement.create({
+    const movement = await tx.stockMovement.create({
       data: {
         kind: data.kind,
         ingredientId: ingredient.id,
+        divisionId: data.divisionId,
         quantity: data.quantity,
         unit: data.unit ?? ingredient.unit,
         occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
@@ -121,16 +168,19 @@ export async function recordIngredientStock(actor: Actor, input: unknown) {
         recordedById: actor.id
       }
     });
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "ingredient.stock.record",
+        entityType: "StockMovement",
+        entityId: movement.id,
+        divisionId: movement.divisionId,
+        context: { ingredientId: ingredient.id, kind: movement.kind, quantity: data.quantity }
+      },
+      tx
+    );
+    return movement;
   });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "ingredient.stock.record",
-    entityType: "StockMovement",
-    entityId: movement.id,
-    context: { ingredientId: ingredient.id, kind: movement.kind, quantity: data.quantity }
-  });
-  return movement;
 }
 
 export const recipeInput = z.object({
@@ -156,31 +206,33 @@ export async function createRecipe(actor: Actor, input: unknown) {
   const found = await prisma.ingredient.count({ where: { id: { in: ingredientIds } } });
   if (found !== new Set(ingredientIds).size) throw new ApiError(400, "One or more ingredients do not exist.");
 
-  const recipe = await prisma.recipe.create({
-    data: {
-      name: data.name,
-      version: (existing?.version ?? 0) + 1,
-      species: data.species,
-      notes: data.notes,
-      createdById: actor.id,
-      items: {
-        create: data.items.map((item) => ({
-          ingredientId: item.ingredientId,
-          quantity: item.quantity,
-          unit: item.unit ?? "kg"
-        }))
-      }
-    },
-    include: { items: true }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "recipe.create",
-    entityType: "Recipe",
-    entityId: recipe.id,
-    context: { name: recipe.name, version: recipe.version }
-  });
-  return recipe;
+  return withAudit(
+    (tx) =>
+      tx.recipe.create({
+        data: {
+          name: data.name,
+          version: (existing?.version ?? 0) + 1,
+          species: data.species,
+          notes: data.notes,
+          createdById: actor.id,
+          items: {
+            create: data.items.map((item) => ({
+              ingredientId: item.ingredientId,
+              quantity: item.quantity,
+              unit: item.unit ?? "kg"
+            }))
+          }
+        },
+        include: { items: true }
+      }),
+    (recipe) => ({
+      actorId: actor.id,
+      action: "recipe.create",
+      entityType: "Recipe",
+      entityId: recipe.id,
+      context: { name: recipe.name, version: recipe.version }
+    })
+  );
 }
 
 export async function listRecipes(actor: Actor) {
@@ -222,7 +274,7 @@ export async function createBatch(actor: Actor, input: unknown) {
   }
   if (lines.length === 0) throw new ApiError(400, "Record the ingredients consumed by this batch.");
 
-  const batch = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     const created = await tx.productionBatch.create({
       data: {
         divisionId: data.divisionId,
@@ -237,7 +289,7 @@ export async function createBatch(actor: Actor, input: unknown) {
 
     for (const line of lines) {
       const ingredient = requireFound(await tx.ingredient.findUnique({ where: { id: line.ingredientId } }), "Ingredient not found.");
-      const balance = await ingredientBalance(tx, ingredient.id);
+      const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
       if (balance < line.quantity) {
         throw new ApiError(400, `Not enough ${ingredient.name} in stock (${balance} ${ingredient.unit} available).`);
       }
@@ -248,6 +300,7 @@ export async function createBatch(actor: Actor, input: unknown) {
         data: {
           kind: "INGREDIENT_OUT",
           ingredientId: ingredient.id,
+          divisionId: data.divisionId,
           quantity: line.quantity,
           unit: line.unit ?? ingredient.unit,
           refType: "ProductionBatch",
@@ -256,18 +309,20 @@ export async function createBatch(actor: Actor, input: unknown) {
         }
       });
     }
+
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "batch.create",
+        entityType: "ProductionBatch",
+        entityId: created.id,
+        divisionId: created.divisionId,
+        context: { batchCode: created.batchCode, lines: lines.length }
+      },
+      tx
+    );
     return created;
   });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "batch.create",
-    entityType: "ProductionBatch",
-    entityId: batch.id,
-    divisionId: batch.divisionId,
-    context: { batchCode: batch.batchCode, lines: lines.length }
-  });
-  return batch;
 }
 
 export const batchCompleteInput = z.object({
@@ -301,6 +356,7 @@ export async function completeBatch(actor: Actor, batchId: string, input: unknow
       data: {
         kind: "FINISHED_IN",
         finishedGoodId: finishedGood.id,
+        divisionId: batch.divisionId,
         quantity: data.outputKg,
         unit: "kg",
         refType: "ProductionBatch",
@@ -331,17 +387,20 @@ export async function completeBatch(actor: Actor, batchId: string, input: unknow
         }
       });
     }
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "batch.complete",
+        entityType: "ProductionBatch",
+        entityId: batch.id,
+        divisionId: batch.divisionId,
+        context: { outputKg: data.outputKg, bagCount: data.bagCount ?? null }
+      },
+      tx
+    );
     return { batch: updated, finishedGood };
   });
 
-  await recordAudit({
-    actorId: actor.id,
-    action: "batch.complete",
-    entityType: "ProductionBatch",
-    entityId: batch.id,
-    divisionId: batch.divisionId,
-    context: { outputKg: data.outputKg, bagCount: data.bagCount ?? null }
-  });
   return result.batch;
 }
 
@@ -363,7 +422,12 @@ export async function listBatches(actor: Actor, divisionId?: string) {
 
 export async function listFinishedGoods(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view finished stock.");
-  const goods = await prisma.finishedGood.findMany({ orderBy: { name: "asc" }, include: { product: true } });
+  const ids = await visibleDivisionIds(actor);
+  const goods = await prisma.finishedGood.findMany({
+    where: ids === null ? {} : { OR: [{ divisionId: { in: ids } }, { divisionId: null }] },
+    orderBy: { name: "asc" },
+    include: { product: true }
+  });
   return Promise.all(
     goods.map(async (good) => ({
       ...good,
@@ -374,8 +438,17 @@ export async function listFinishedGoods(actor: Actor) {
 
 export async function listStockMovements(actor: Actor, filter: { ingredientId?: string; finishedGoodId?: string } = {}) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view stock movements.");
+  if (filter.finishedGoodId) {
+    const good = requireFound(
+      await prisma.finishedGood.findUnique({ where: { id: filter.finishedGoodId }, select: { divisionId: true } }),
+      "Finished stock not found."
+    );
+    if (good.divisionId) await assertDivisionAccess(actor, good.divisionId, "READ");
+  }
+  const visibility = await movementVisibility(actor);
   return prisma.stockMovement.findMany({
     where: {
+      ...(visibility ?? {}),
       ...(filter.ingredientId ? { ingredientId: filter.ingredientId } : {}),
       ...(filter.finishedGoodId ? { finishedGoodId: filter.finishedGoodId } : {})
     },

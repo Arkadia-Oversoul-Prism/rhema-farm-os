@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { recordAudit, withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound, withSerializable } from "./common";
@@ -27,25 +27,27 @@ export async function createUnit(actor: Actor, input: unknown) {
     const location = requireFound(await prisma.location.findUnique({ where: { id: data.locationId } }), "Location not found.");
     if (location.divisionId !== data.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
-  const unit = await prisma.aquacultureUnit.create({
-    data: {
-      divisionId: data.divisionId,
-      locationId: data.locationId,
-      name: data.name,
-      type: data.type,
-      capacity: data.capacity,
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.unit.create",
-    entityType: "AquacultureUnit",
-    entityId: unit.id,
-    divisionId: unit.divisionId,
-    context: { name: unit.name, type: unit.type }
-  });
-  return unit;
+  return withAudit(
+    (tx) =>
+      tx.aquacultureUnit.create({
+        data: {
+          divisionId: data.divisionId,
+          locationId: data.locationId,
+          name: data.name,
+          type: data.type,
+          capacity: data.capacity,
+          notes: data.notes
+        }
+      }),
+    (unit) => ({
+      actorId: actor.id,
+      action: "aqua.unit.create",
+      entityType: "AquacultureUnit",
+      entityId: unit.id,
+      divisionId: unit.divisionId,
+      context: { name: unit.name, type: unit.type }
+    })
+  );
 }
 
 export async function listUnits(actor: Actor, divisionId?: string) {
@@ -82,26 +84,28 @@ export async function createCycle(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record production cycles.");
   const data = cycleInput.parse(input);
   const unit = await loadUnitForWrite(actor, data.unitId);
-  const cycle = await prisma.aquacultureCycle.create({
-    data: {
-      unitId: unit.id,
-      name: data.name,
-      species: data.species ?? "Catfish",
-      startedAt: parseDate(data.startedAt, "startedAt"),
-      broodstockRef: data.broodstockRef,
-      targetQuantity: data.targetQuantity,
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.cycle.create",
-    entityType: "AquacultureCycle",
-    entityId: cycle.id,
-    divisionId: unit.divisionId,
-    context: { name: cycle.name, unitId: unit.id }
-  });
-  return cycle;
+  return withAudit(
+    (tx) =>
+      tx.aquacultureCycle.create({
+        data: {
+          unitId: unit.id,
+          name: data.name,
+          species: data.species ?? "Catfish",
+          startedAt: parseDate(data.startedAt, "startedAt"),
+          broodstockRef: data.broodstockRef,
+          targetQuantity: data.targetQuantity,
+          notes: data.notes
+        }
+      }),
+    (cycle) => ({
+      actorId: actor.id,
+      action: "aqua.cycle.create",
+      entityType: "AquacultureCycle",
+      entityId: cycle.id,
+      divisionId: unit.divisionId,
+      context: { name: cycle.name, unitId: unit.id }
+    })
+  );
 }
 
 export async function listCycles(actor: Actor, unitId?: string) {
@@ -141,27 +145,29 @@ export async function createCohort(actor: Actor, input: unknown) {
   const cycle = requireFound(await prisma.aquacultureCycle.findUnique({ where: { id: data.cycleId }, include: { unit: true } }), "Cycle not found.");
   await assertDivisionAccess(actor, cycle.unit.divisionId, "WRITE");
 
-  const cohort = await prisma.fishCohort.create({
-    data: {
-      cycleId: cycle.id,
-      label: data.label,
-      quantity: data.quantity,
-      currentQuantity: data.quantity,
-      avgWeightG: data.avgWeightG,
-      stage: data.stage ?? "JUVENILE",
-      stockedAt: data.stockedAt ? parseDate(data.stockedAt, "stockedAt") : new Date(),
-      notes: data.notes
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.cohort.create",
-    entityType: "FishCohort",
-    entityId: cohort.id,
-    divisionId: cycle.unit.divisionId,
-    context: { label: cohort.label, quantity: cohort.quantity }
-  });
-  return cohort;
+  return withAudit(
+    (tx) =>
+      tx.fishCohort.create({
+        data: {
+          cycleId: cycle.id,
+          label: data.label,
+          quantity: data.quantity,
+          currentQuantity: data.quantity,
+          avgWeightG: data.avgWeightG,
+          stage: data.stage ?? "JUVENILE",
+          stockedAt: data.stockedAt ? parseDate(data.stockedAt, "stockedAt") : new Date(),
+          notes: data.notes
+        }
+      }),
+    (cohort) => ({
+      actorId: actor.id,
+      action: "aqua.cohort.create",
+      entityType: "FishCohort",
+      entityId: cohort.id,
+      divisionId: cycle.unit.divisionId,
+      context: { label: cohort.label, quantity: cohort.quantity }
+    })
+  );
 }
 
 export async function listCohorts(actor: Actor, cycleId: string) {
@@ -198,31 +204,33 @@ export async function recordObservation(actor: Actor, input: unknown) {
     if (cohort.cycle.unitId !== unit.id) throw new ApiError(400, "The cohort belongs to another unit.");
   }
 
-  const observation = await prisma.aquacultureObservation.create({
-    data: {
-      unitId: unit.id,
-      cycleId: data.cycleId,
-      cohortId: data.cohortId,
-      kind: data.kind,
-      observedAt: parseDate(data.observedAt, "observedAt"),
-      waterTempC: data.waterTempC,
-      ph: data.ph,
-      dissolvedOxygen: data.dissolvedOxygen,
-      pumpRunning: data.pumpRunning,
-      powerAvailable: data.powerAvailable,
-      notes: data.notes,
-      recordedById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.observation.record",
-    entityType: "AquacultureObservation",
-    entityId: observation.id,
-    divisionId: unit.divisionId,
-    context: { kind: observation.kind, pumpRunning: data.pumpRunning ?? null, powerAvailable: data.powerAvailable ?? null }
-  });
-  return observation;
+  return withAudit(
+    (tx) =>
+      tx.aquacultureObservation.create({
+        data: {
+          unitId: unit.id,
+          cycleId: data.cycleId,
+          cohortId: data.cohortId,
+          kind: data.kind,
+          observedAt: parseDate(data.observedAt, "observedAt"),
+          waterTempC: data.waterTempC,
+          ph: data.ph,
+          dissolvedOxygen: data.dissolvedOxygen,
+          pumpRunning: data.pumpRunning,
+          powerAvailable: data.powerAvailable,
+          notes: data.notes,
+          recordedById: actor.id
+        }
+      }),
+    (observation) => ({
+      actorId: actor.id,
+      action: "aqua.observation.record",
+      entityType: "AquacultureObservation",
+      entityId: observation.id,
+      divisionId: unit.divisionId,
+      context: { kind: observation.kind, pumpRunning: data.pumpRunning ?? null, powerAvailable: data.powerAvailable ?? null }
+    })
+  );
 }
 
 export const mortalityInput = z.object({
@@ -258,18 +266,21 @@ export async function recordMortality(actor: Actor, input: unknown) {
       where: { id: cohort.id },
       data: { currentQuantity: cohort.currentQuantity - data.quantity }
     });
-    return { created, divisionId: cohort.cycle.unit.divisionId, label: cohort.label };
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "aqua.mortality.record",
+        entityType: "MortalityRecord",
+        entityId: created.id,
+        divisionId: cohort.cycle.unit.divisionId,
+        context: { cohortId: data.cohortId, quantity: data.quantity }
+      },
+      tx
+    );
+    return created;
   });
 
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.mortality.record",
-    entityType: "MortalityRecord",
-    entityId: record.created.id,
-    divisionId: record.divisionId,
-    context: { cohortId: data.cohortId, quantity: data.quantity }
-  });
-  return record.created;
+  return record;
 }
 
 export const incidentInput = z.object({
@@ -288,25 +299,27 @@ export async function createIncident(actor: Actor, input: unknown) {
     const cycle = requireFound(await prisma.aquacultureCycle.findUnique({ where: { id: data.cycleId } }), "Cycle not found.");
     if (cycle.unitId !== unit.id) throw new ApiError(400, "The cycle belongs to another unit.");
   }
-  const incident = await prisma.aquacultureIncident.create({
-    data: {
-      unitId: unit.id,
-      cycleId: data.cycleId,
-      type: data.type,
-      startedAt: parseDate(data.startedAt, "startedAt"),
-      description: data.description,
-      reportedById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.incident.open",
-    entityType: "AquacultureIncident",
-    entityId: incident.id,
-    divisionId: unit.divisionId,
-    context: { type: incident.type }
-  });
-  return incident;
+  return withAudit(
+    (tx) =>
+      tx.aquacultureIncident.create({
+        data: {
+          unitId: unit.id,
+          cycleId: data.cycleId,
+          type: data.type,
+          startedAt: parseDate(data.startedAt, "startedAt"),
+          description: data.description,
+          reportedById: actor.id
+        }
+      }),
+    (incident) => ({
+      actorId: actor.id,
+      action: "aqua.incident.open",
+      entityType: "AquacultureIncident",
+      entityId: incident.id,
+      divisionId: unit.divisionId,
+      context: { type: incident.type }
+    })
+  );
 }
 
 export const incidentUpdateInput = z.object({
@@ -326,28 +339,30 @@ export async function updateIncident(actor: Actor, incidentId: string, input: un
   if (data.status === "RESOLVED" && !data.resolutionNotes && !incident.resolutionNotes) {
     throw new ApiError(400, "Record what was done to resolve the incident.");
   }
-  const updated = await prisma.aquacultureIncident.update({
-    where: { id: incident.id },
-    data: {
-      status: data.status,
-      resolutionNotes: data.resolutionNotes ?? incident.resolutionNotes,
-      resolvedAt:
-        data.status === "RESOLVED"
-          ? data.resolvedAt
-            ? parseDate(data.resolvedAt, "resolvedAt")
-            : incident.resolvedAt ?? new Date()
-          : null
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "aqua.incident.update",
-    entityType: "AquacultureIncident",
-    entityId: updated.id,
-    divisionId: incident.unit.divisionId,
-    context: { status: updated.status }
-  });
-  return updated;
+  return withAudit(
+    (tx) =>
+      tx.aquacultureIncident.update({
+        where: { id: incident.id },
+        data: {
+          status: data.status,
+          resolutionNotes: data.resolutionNotes ?? incident.resolutionNotes,
+          resolvedAt:
+            data.status === "RESOLVED"
+              ? data.resolvedAt
+                ? parseDate(data.resolvedAt, "resolvedAt")
+                : incident.resolvedAt ?? new Date()
+              : null
+        }
+      }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "aqua.incident.update",
+      entityType: "AquacultureIncident",
+      entityId: updated.id,
+      divisionId: incident.unit.divisionId,
+      context: { status: updated.status }
+    })
+  );
 }
 
 export async function listIncidents(actor: Actor, filter: { unitId?: string; status?: string } = {}) {

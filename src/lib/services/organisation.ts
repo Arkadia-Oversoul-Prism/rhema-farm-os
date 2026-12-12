@@ -2,7 +2,7 @@ import { hash } from "argon2";
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { withAudit } from "../audit";
 import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
@@ -23,22 +23,24 @@ export async function createDivision(actor: Actor, input: unknown) {
   requireManage(actor);
   const data = divisionInput.parse(input);
   const org = requireFound(await prisma.organisation.findFirst(), "No organisation exists yet.");
-  const division = await prisma.division.create({
-    data: {
-      orgId: org.id,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      description: data.description
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "division.create",
-    entityType: "Division",
-    entityId: division.id,
-    context: { name: division.name, code: division.code }
-  });
-  return division;
+  return withAudit(
+    (tx) =>
+      tx.division.create({
+        data: {
+          orgId: org.id,
+          name: data.name,
+          code: data.code.toUpperCase(),
+          description: data.description
+        }
+      }),
+    (division) => ({
+      actorId: actor.id,
+      action: "division.create",
+      entityType: "Division",
+      entityId: division.id,
+      context: { name: division.name, code: division.code }
+    })
+  );
 }
 
 export async function listDivisions(actor: Actor) {
@@ -63,18 +65,20 @@ export async function createLocation(actor: Actor, input: unknown) {
     await assertDivisionAccess(actor, data.divisionId, "MANAGE");
   }
   const division = requireFound(await prisma.division.findUnique({ where: { id: data.divisionId } }));
-  const location = await prisma.location.create({
-    data: { divisionId: division.id, name: data.name, kind: data.kind || "FARM", notes: data.notes }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "location.create",
-    entityType: "Location",
-    entityId: location.id,
-    divisionId: division.id,
-    context: { name: location.name }
-  });
-  return location;
+  return withAudit(
+    (tx) =>
+      tx.location.create({
+        data: { divisionId: division.id, name: data.name, kind: data.kind || "FARM", notes: data.notes }
+      }),
+    (location) => ({
+      actorId: actor.id,
+      action: "location.create",
+      entityType: "Location",
+      entityId: location.id,
+      divisionId: division.id,
+      context: { name: location.name }
+    })
+  );
 }
 
 export async function listLocations(actor: Actor, divisionId?: string) {
@@ -120,29 +124,31 @@ export async function createUser(actor: Actor, input: unknown) {
     if (count !== divisionIds.length) throw new ApiError(400, "One or more divisions do not exist.");
   }
 
-  const user = await prisma.user.create({
-    data: {
-      orgId: org.id,
-      name: data.name,
-      email,
-      passwordHash: await hash(data.password),
-      role: data.role,
-      canAccessRecipes: data.canAccessRecipes ?? false,
-      canAccessFinance: data.canAccessFinance ?? false,
-      divisionAccess: {
-        create: divisionIds.map((divisionId) => ({ divisionId, level: "WRITE" }))
-      }
-    },
-    select: { id: true, name: true, email: true, role: true, isActive: true, createdAt: true }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "user.create",
-    entityType: "User",
-    entityId: user.id,
-    context: { email: user.email, role: user.role }
-  });
-  return user;
+  return withAudit(
+    async (tx) =>
+      tx.user.create({
+        data: {
+          orgId: org.id,
+          name: data.name,
+          email,
+          passwordHash: await hash(data.password),
+          role: data.role,
+          canAccessRecipes: data.canAccessRecipes ?? false,
+          canAccessFinance: data.canAccessFinance ?? false,
+          divisionAccess: {
+            create: divisionIds.map((divisionId) => ({ divisionId, level: "WRITE" }))
+          }
+        },
+        select: { id: true, name: true, email: true, role: true, isActive: true, createdAt: true }
+      }),
+    (user) => ({
+      actorId: actor.id,
+      action: "user.create",
+      entityType: "User",
+      entityId: user.id,
+      context: { email: user.email, role: user.role }
+    })
+  );
 }
 
 export async function listUsers(actor: Actor) {
@@ -177,20 +183,22 @@ export async function grantDivisionAccess(actor: Actor, input: unknown) {
   const data = accessInput.parse(input);
   requireFound(await prisma.user.findUnique({ where: { id: data.userId } }), "User not found.");
   requireFound(await prisma.division.findUnique({ where: { id: data.divisionId } }), "Division not found.");
-  const access = await prisma.divisionAccess.upsert({
-    where: { userId_divisionId: { userId: data.userId, divisionId: data.divisionId } },
-    update: { level: data.level ?? "WRITE" },
-    create: { userId: data.userId, divisionId: data.divisionId, level: data.level ?? "WRITE" }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "division.access.grant",
-    entityType: "DivisionAccess",
-    entityId: access.id,
-    divisionId: data.divisionId,
-    context: { userId: data.userId, level: access.level }
-  });
-  return access;
+  return withAudit(
+    (tx) =>
+      tx.divisionAccess.upsert({
+        where: { userId_divisionId: { userId: data.userId, divisionId: data.divisionId } },
+        update: { level: data.level ?? "WRITE" },
+        create: { userId: data.userId, divisionId: data.divisionId, level: data.level ?? "WRITE" }
+      }),
+    (access) => ({
+      actorId: actor.id,
+      action: "division.access.grant",
+      entityType: "DivisionAccess",
+      entityId: access.id,
+      divisionId: data.divisionId,
+      context: { userId: data.userId, level: access.level }
+    })
+  );
 }
 
 export async function organisationOverview(actor: Actor) {

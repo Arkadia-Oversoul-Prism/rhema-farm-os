@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
@@ -37,32 +37,34 @@ export async function createAsset(actor: Actor, input: unknown) {
     throw new ApiError(400, "Name the church body that owns this asset.");
   }
 
-  const asset = await prisma.asset.create({
-    data: {
-      divisionId: data.divisionId,
-      locationId: data.locationId,
-      name: data.name,
-      category: data.category,
-      identifier: data.identifier,
-      ownerType: data.ownerType ?? "UNKNOWN",
-      ownerName: data.ownerName,
-      custodianName: data.custodianName,
-      useAuthority: data.useAuthority,
-      ownershipEvidence: data.ownershipEvidence,
-      notes: data.notes,
-      createdById: actor.id,
-      verificationStatus: "PENDING"
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "asset.create",
-    entityType: "Asset",
-    entityId: asset.id,
-    divisionId: asset.divisionId,
-    context: { name: asset.name, ownerType: asset.ownerType, verificationStatus: asset.verificationStatus }
-  });
-  return asset;
+  return withAudit(
+    (tx) =>
+      tx.asset.create({
+        data: {
+          divisionId: data.divisionId,
+          locationId: data.locationId,
+          name: data.name,
+          category: data.category,
+          identifier: data.identifier,
+          ownerType: data.ownerType ?? "UNKNOWN",
+          ownerName: data.ownerName,
+          custodianName: data.custodianName,
+          useAuthority: data.useAuthority,
+          ownershipEvidence: data.ownershipEvidence,
+          notes: data.notes,
+          createdById: actor.id,
+          verificationStatus: "PENDING"
+        }
+      }),
+    (asset) => ({
+      actorId: actor.id,
+      action: "asset.create",
+      entityType: "Asset",
+      entityId: asset.id,
+      divisionId: asset.divisionId,
+      context: { name: asset.name, ownerType: asset.ownerType, verificationStatus: asset.verificationStatus }
+    })
+  );
 }
 
 export const assetUpdateInput = assetInput.partial().extend({
@@ -84,31 +86,33 @@ export async function updateAsset(actor: Actor, assetId: string, input: unknown)
     (data.ownerName !== undefined && data.ownerName !== asset.ownerName) ||
     (data.ownershipEvidence !== undefined && data.ownershipEvidence !== asset.ownershipEvidence);
 
-  const updated = await prisma.asset.update({
-    where: { id: asset.id },
-    data: {
-      locationId: data.locationId,
-      name: data.name,
-      category: data.category,
-      identifier: data.identifier,
-      ownerType: data.ownerType,
-      ownerName: data.ownerName,
-      custodianName: data.custodianName,
-      useAuthority: data.useAuthority,
-      ownershipEvidence: data.ownershipEvidence,
-      notes: data.notes,
-      verificationStatus: data.verificationStatus ?? (ownershipChanged ? "PENDING" : undefined)
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "asset.update",
-    entityType: "Asset",
-    entityId: updated.id,
-    divisionId: updated.divisionId,
-    context: { fields: Object.keys(data), ownershipChanged }
-  });
-  return updated;
+  return withAudit(
+    (tx) =>
+      tx.asset.update({
+        where: { id: asset.id },
+        data: {
+          locationId: data.locationId,
+          name: data.name,
+          category: data.category,
+          identifier: data.identifier,
+          ownerType: data.ownerType,
+          ownerName: data.ownerName,
+          custodianName: data.custodianName,
+          useAuthority: data.useAuthority,
+          ownershipEvidence: data.ownershipEvidence,
+          notes: data.notes,
+          verificationStatus: data.verificationStatus ?? (ownershipChanged ? "PENDING" : undefined)
+        }
+      }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "asset.update",
+      entityType: "Asset",
+      entityId: updated.id,
+      divisionId: updated.divisionId,
+      context: { fields: Object.keys(data), ownershipChanged }
+    })
+  );
 }
 
 export const verificationInput = z.object({
@@ -123,19 +127,17 @@ export async function verifyAsset(actor: Actor, assetId: string, input: unknown)
     throw new ApiError(400, "Record the evidence used for this decision.");
   }
   const asset = requireFound(await prisma.asset.findUnique({ where: { id: assetId } }), "Asset not found.");
-  const updated = await prisma.asset.update({
-    where: { id: asset.id },
-    data: { verificationStatus: data.verificationStatus }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "asset.verify",
-    entityType: "Asset",
-    entityId: asset.id,
-    divisionId: asset.divisionId,
-    context: { verificationStatus: updated.verificationStatus, note: data.note ?? null }
-  });
-  return updated;
+  return withAudit(
+    (tx) => tx.asset.update({ where: { id: asset.id }, data: { verificationStatus: data.verificationStatus } }),
+    (updated) => ({
+      actorId: actor.id,
+      action: "asset.verify",
+      entityType: "Asset",
+      entityId: asset.id,
+      divisionId: asset.divisionId,
+      context: { verificationStatus: updated.verificationStatus, note: data.note ?? null }
+    })
+  );
 }
 
 export const agreementInput = z.object({
@@ -151,24 +153,26 @@ export async function createAgreement(actor: Actor, input: unknown) {
   const data = agreementInput.parse(input);
   const asset = requireFound(await prisma.asset.findUnique({ where: { id: data.assetId } }), "Asset not found.");
   if (asset.divisionId) await assertDivisionAccess(actor, asset.divisionId, "WRITE");
-  const agreement = await prisma.assetUseAgreement.create({
-    data: {
-      assetId: asset.id,
-      counterparty: data.counterparty,
-      terms: data.terms,
-      startsOn: data.startsOn ? parseDate(data.startsOn, "startsOn") : null,
-      endsOn: data.endsOn ? parseDate(data.endsOn, "endsOn") : null
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "asset.agreement.create",
-    entityType: "AssetUseAgreement",
-    entityId: agreement.id,
-    divisionId: asset.divisionId,
-    context: { assetId: asset.id, counterparty: agreement.counterparty }
-  });
-  return agreement;
+  return withAudit(
+    (tx) =>
+      tx.assetUseAgreement.create({
+        data: {
+          assetId: asset.id,
+          counterparty: data.counterparty,
+          terms: data.terms,
+          startsOn: data.startsOn ? parseDate(data.startsOn, "startsOn") : null,
+          endsOn: data.endsOn ? parseDate(data.endsOn, "endsOn") : null
+        }
+      }),
+    (agreement) => ({
+      actorId: actor.id,
+      action: "asset.agreement.create",
+      entityType: "AssetUseAgreement",
+      entityId: agreement.id,
+      divisionId: asset.divisionId,
+      context: { assetId: asset.id, counterparty: agreement.counterparty }
+    })
+  );
 }
 
 export const assetFilter = z.object({

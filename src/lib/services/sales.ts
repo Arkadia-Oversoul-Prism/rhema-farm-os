@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { recordAudit, withAudit } from "../audit";
 import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, toNumber, withSerializable } from "./common";
@@ -23,15 +23,16 @@ export const customerInput = z.object({
 export async function createCustomer(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record customers.");
   const data = customerInput.parse(input);
-  const customer = await prisma.customer.create({ data: { ...data, createdById: actor.id } });
-  await recordAudit({
-    actorId: actor.id,
-    action: "customer.create",
-    entityType: "Customer",
-    entityId: customer.id,
-    context: { name: customer.name }
-  });
-  return customer;
+  return withAudit(
+    (tx) => tx.customer.create({ data: { ...data, createdById: actor.id } }),
+    (customer) => ({
+      actorId: actor.id,
+      action: "customer.create",
+      entityType: "Customer",
+      entityId: customer.id,
+      context: { name: customer.name }
+    })
+  );
 }
 
 export async function listCustomers(actor: Actor, search?: string) {
@@ -65,30 +66,34 @@ export async function createProduct(actor: Actor, input: unknown) {
   }
   if (data.finishedGoodId) requireFound(await prisma.finishedGood.findUnique({ where: { id: data.finishedGoodId } }), "Finished stock not found.");
 
-  const product = await prisma.product.create({
-    data: {
-      divisionId: data.divisionId,
-      name: data.name,
-      sku: data.sku,
-      category: data.category,
-      unit: data.unit ?? "unit",
-      price: data.price,
-      trackStock: data.trackStock ?? false,
-      notes: data.notes
-    }
-  });
-  if (data.finishedGoodId) {
-    await prisma.finishedGood.update({ where: { id: data.finishedGoodId }, data: { productId: product.id } });
-  }
-  await recordAudit({
-    actorId: actor.id,
-    action: "product.create",
-    entityType: "Product",
-    entityId: product.id,
-    divisionId: product.divisionId,
-    context: { name: product.name, price: product.price.toString() }
-  });
-  return product;
+  return withAudit(
+    async (tx) => {
+      const product = await tx.product.create({
+        data: {
+          divisionId: data.divisionId,
+          name: data.name,
+          sku: data.sku,
+          category: data.category,
+          unit: data.unit ?? "unit",
+          price: data.price,
+          trackStock: data.trackStock ?? false,
+          notes: data.notes
+        }
+      });
+      if (data.finishedGoodId) {
+        await tx.finishedGood.update({ where: { id: data.finishedGoodId }, data: { productId: product.id } });
+      }
+      return product;
+    },
+    (product) => ({
+      actorId: actor.id,
+      action: "product.create",
+      entityType: "Product",
+      entityId: product.id,
+      divisionId: product.divisionId,
+      context: { name: product.name, price: product.price.toString() }
+    })
+  );
 }
 
 export async function listProducts(actor: Actor) {
@@ -187,7 +192,7 @@ export async function createOrder(actor: Actor, input: unknown) {
 
   const total = prepared.reduce((sum, line) => sum + line.lineTotal, 0);
 
-  const order = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     const created = await tx.order.create({
       data: {
         orderNumber: randomCode("ORD"),
@@ -220,18 +225,19 @@ export async function createOrder(actor: Actor, input: unknown) {
         }
       }
     }
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "order.create",
+        entityType: "Order",
+        entityId: created.id,
+        divisionId: created.divisionId,
+        context: { orderNumber: created.orderNumber, status: created.status, total }
+      },
+      tx
+    );
     return created;
   });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "order.create",
-    entityType: "Order",
-    entityId: order.id,
-    divisionId: order.divisionId,
-    context: { orderNumber: order.orderNumber, status: order.status, total }
-  });
-  return order;
 }
 
 export async function getOrder(actor: Actor, orderId: string) {
@@ -263,7 +269,7 @@ export async function addPayment(actor: Actor, orderId: string, input: unknown) 
   const data = paymentInput.parse(input);
   assertPositive(data.amount, "Amount");
 
-  const result = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     const order = requireFound(await tx.order.findUnique({ where: { id: orderId } }), "Order not found.");
     await assertDivisionAccess(actor, order.divisionId, "WRITE");
     if (order.status === "CANCELLED") throw new ApiError(409, "A cancelled order cannot take payment.");
@@ -322,18 +328,19 @@ export async function addPayment(actor: Actor, orderId: string, input: unknown) 
       }
     });
 
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "order.payment.record",
+        entityType: "Payment",
+        entityId: payment.id,
+        divisionId: updated.divisionId,
+        context: { orderId: updated.id, amount: data.amount, status: updated.status }
+      },
+      tx
+    );
     return { payment, order: updated, transaction };
   });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "order.payment.record",
-    entityType: "Payment",
-    entityId: result.payment.id,
-    divisionId: result.order.divisionId,
-    context: { orderId: result.order.id, amount: data.amount, status: result.order.status }
-  });
-  return result;
 }
 
 async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Actor, orderId: string) {
@@ -396,6 +403,7 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
           data: {
             kind: "FINISHED_OUT",
             finishedGoodId,
+            divisionId: order.divisionId,
             quantity,
             unit: product.unit,
             refType: "Order",
@@ -412,16 +420,21 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
 
 export async function fulfilOrder(actor: Actor, orderId: string) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to fulfil orders.");
-  const order = await withSerializable((tx) => fulfilWithinTransaction(tx, actor, orderId));
-  await recordAudit({
-    actorId: actor.id,
-    action: "order.fulfil",
-    entityType: "Order",
-    entityId: order.id,
-    divisionId: order.divisionId,
-    context: { orderNumber: order.orderNumber }
+  return withSerializable(async (tx) => {
+    const order = await fulfilWithinTransaction(tx, actor, orderId);
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "order.fulfil",
+        entityType: "Order",
+        entityId: order.id,
+        divisionId: order.divisionId,
+        context: { orderNumber: order.orderNumber }
+      },
+      tx
+    );
+    return order;
   });
-  return order;
 }
 
 export const deliveryInput = z.object({
@@ -435,7 +448,7 @@ export async function recordDelivery(actor: Actor, orderId: string, input: unkno
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record deliveries.");
   const data = deliveryInput.parse(input);
 
-  const result = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     const order = requireFound(await tx.order.findUnique({ where: { id: orderId } }), "Order not found.");
     await assertDivisionAccess(actor, order.divisionId, "WRITE");
     const deliveredAt = data.status === "DELIVERED" ? (data.deliveredAt ? parseDate(data.deliveredAt, "deliveredAt") : new Date()) : null;
@@ -451,23 +464,24 @@ export async function recordDelivery(actor: Actor, orderId: string, input: unkno
       }
     });
     const updatedOrder = data.status === "DELIVERED" ? await fulfilWithinTransaction(tx, actor, order.id) : order;
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "order.delivery.record",
+        entityType: "Delivery",
+        entityId: delivery.id,
+        divisionId: updatedOrder.divisionId,
+        context: { orderId: updatedOrder.id, status: data.status }
+      },
+      tx
+    );
     return { delivery, order: updatedOrder };
   });
-
-  await recordAudit({
-    actorId: actor.id,
-    action: "order.delivery.record",
-    entityType: "Delivery",
-    entityId: result.delivery.id,
-    divisionId: result.order.divisionId,
-    context: { orderId: result.order.id, status: data.status }
-  });
-  return result;
 }
 
 export async function cancelOrder(actor: Actor, orderId: string) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to cancel orders.");
-  const result = await withSerializable(async (tx) => {
+  return withSerializable(async (tx) => {
     const order = requireFound(await tx.order.findUnique({ where: { id: orderId }, include: { items: true } }), "Order not found.");
     await assertDivisionAccess(actor, order.divisionId, "WRITE");
     if (order.status === "FULFILLED") throw new ApiError(409, "A fulfilled order cannot be cancelled.");
@@ -480,17 +494,20 @@ export async function cancelOrder(actor: Actor, orderId: string) {
         }
       }
     }
-    return tx.order.update({ where: { id: order.id }, data: { status: "CANCELLED" } });
+    const cancelled = await tx.order.update({ where: { id: order.id }, data: { status: "CANCELLED" } });
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "order.cancel",
+        entityType: "Order",
+        entityId: cancelled.id,
+        divisionId: cancelled.divisionId,
+        context: { orderNumber: cancelled.orderNumber }
+      },
+      tx
+    );
+    return cancelled;
   });
-  await recordAudit({
-    actorId: actor.id,
-    action: "order.cancel",
-    entityType: "Order",
-    entityId: result.id,
-    divisionId: result.divisionId,
-    context: { orderNumber: result.orderNumber }
-  });
-  return result;
 }
 
 export const orderFilter = z.object({

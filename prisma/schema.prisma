@@ -234,6 +234,7 @@ model Division {
   reports     DailyReport[]
   tasks       Task[]
   media       Media[]
+  stockMovements StockMovement[]
 
   @@unique([orgId, code])
 }
@@ -710,6 +711,8 @@ model StockMovement {
   ingredient     Ingredient?       @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
   finishedGoodId String?
   finishedGood   FinishedGood?     @relation(fields: [finishedGoodId], references: [id], onDelete: Restrict)
+  divisionId     String?
+  division       Division?         @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   quantity       Decimal           @db.Decimal(12, 3)
   unit           String            @default("kg")
   occurredAt     DateTime          @default(now())
@@ -721,6 +724,7 @@ model StockMovement {
 
   @@index([ingredientId, occurredAt])
   @@index([finishedGoodId, occurredAt])
+  @@index([divisionId, occurredAt])
 }
 
 model Customer {

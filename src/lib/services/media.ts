@@ -1,10 +1,10 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { recordAudit } from "../audit";
+import { withAudit } from "../audit";
 import { assertDivisionAccess } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
-import { readStored, saveUpload } from "../storage";
+import { deleteStored, readStored, saveUpload } from "../storage";
 
 export async function createMedia(actor: Actor, file: File | null, divisionId?: string | null) {
   if (!file || typeof file === "string") throw new ApiError(400, "Attach a file to upload.");
@@ -15,26 +15,33 @@ export async function createMedia(actor: Actor, file: File | null, divisionId?: 
   }
 
   const stored = await saveUpload(file);
-  const media = await prisma.media.create({
-    data: {
-      filename: stored.filename,
-      mimeType: stored.mimeType,
-      size: stored.size,
-      storageKey: stored.storageKey,
-      kind: stored.mimeType === "application/pdf" ? "DOCUMENT" : "PHOTO",
-      divisionId: divisionId ?? null,
-      uploadedById: actor.id
-    }
-  });
-  await recordAudit({
-    actorId: actor.id,
-    action: "media.upload",
-    entityType: "Media",
-    entityId: media.id,
-    divisionId: media.divisionId,
-    context: { mimeType: media.mimeType, size: media.size }
-  });
-  return media;
+  try {
+    return await withAudit(
+      (tx) =>
+        tx.media.create({
+          data: {
+            filename: stored.filename,
+            mimeType: stored.mimeType,
+            size: stored.size,
+            storageKey: stored.storageKey,
+            kind: stored.mimeType === "application/pdf" ? "DOCUMENT" : "PHOTO",
+            divisionId: divisionId ?? null,
+            uploadedById: actor.id
+          }
+        }),
+      (media) => ({
+        actorId: actor.id,
+        action: "media.upload",
+        entityType: "Media",
+        entityId: media.id,
+        divisionId: media.divisionId,
+        context: { mimeType: media.mimeType, size: media.size }
+      })
+    );
+  } catch (error) {
+    await deleteStored(stored.storageKey).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getMedia(actor: Actor, mediaId: string) {

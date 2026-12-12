@@ -2,17 +2,48 @@
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL must be set}"
-dir="${BACKUP_DIR:-./backups}"
-mkdir -p "$dir"
-chmod 700 "$dir"
+: "${MEDIA_ROOT:?MEDIA_ROOT must be set}"
+
+if [ ! -d "$MEDIA_ROOT" ]; then
+  echo "Media directory not found: $MEDIA_ROOT" >&2
+  exit 1
+fi
+
+backup_dir="${BACKUP_DIR:-./backups}"
+mkdir -p "$backup_dir"
+chmod 700 "$backup_dir"
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-file="$dir/rhema-farm-os-$stamp.dump"
+set_dir="$backup_dir/rhema-farm-os-$stamp-$$"
+mkdir -p "$set_dir"
+chmod 700 "$set_dir"
 
-pg_dump "${DATABASE_URL%%\?*}" --format=custom --no-owner --no-privileges --file="$file"
-chmod 600 "$file"
-sha256sum "$file" > "$file.sha256"
+cleanup() {
+  if [ "${BACKUP_OK:-0}" != "1" ]; then
+    rm -rf "$set_dir"
+    echo "Backup failed; partial set removed." >&2
+  fi
+}
+trap cleanup EXIT
 
-echo "Backup written: $file"
-echo "Checksum: $(cat "$file.sha256")"
+db_url="${DATABASE_URL%%\?*}"
+pg_dump "$db_url" --format=custom --no-owner --no-privileges --file="$set_dir/database.dump"
+pg_restore --list "$set_dir/database.dump" > /dev/null
+
+tar -czf "$set_dir/media.tar.gz" -C "$MEDIA_ROOT" .
+tar -tzf "$set_dir/media.tar.gz" > /dev/null
+
+media_files="$(find "$MEDIA_ROOT" -type f | wc -l | tr -d ' ')"
+media_bytes="$(du -sb "$MEDIA_ROOT" | awk '{print $1}')"
+node "$(dirname "$0")/backup-metadata.js" "$set_dir/metadata.json" "$media_files" "$media_bytes"
+
+(
+  cd "$set_dir"
+  sha256sum database.dump media.tar.gz metadata.json > checksums.sha256
+)
+
+BACKUP_OK=1
+echo "Backup set: $set_dir"
+echo "Components: database.dump, media.tar.gz, metadata.json, checksums.sha256"
+echo "Media files: $media_files ($media_bytes bytes)"
 echo "Store a copy off the server and keep it encrypted."
