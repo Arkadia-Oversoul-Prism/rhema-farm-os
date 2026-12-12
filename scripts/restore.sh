@@ -43,6 +43,11 @@ if [ -x "/usr/lib/postgresql/$server_major/bin/pg_restore" ]; then
   pg_restore_bin="/usr/lib/postgresql/$server_major/bin/pg_restore"
 fi
 
+client_major="$("$pg_restore_bin" --version | awk '{print $3}' | cut -d. -f1)"
+if [ "$client_major" != "$server_major" ]; then
+  fail "pg_restore major $client_major does not match server major $server_major; install matching client tools."
+fi
+
 "$pg_restore_bin" --list "$BACKUP_SET/database.dump" > /dev/null || fail "Database dump is unreadable or corrupt."
 
 media_tmp="$(mktemp -d)"

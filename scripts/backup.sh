@@ -35,6 +35,12 @@ if [ -x "/usr/lib/postgresql/$server_major/bin/pg_dump" ]; then
   pg_restore_bin="/usr/lib/postgresql/$server_major/bin/pg_restore"
 fi
 
+client_major="$("$pg_dump_bin" --version | awk '{print $3}' | cut -d. -f1)"
+if [ "$client_major" != "$server_major" ]; then
+  echo "pg_dump major $client_major does not match server major $server_major; install matching client tools." >&2
+  exit 1
+fi
+
 "$pg_dump_bin" "$db_url" --format=custom --no-owner --no-privileges --file="$set_dir/database.dump"
 "$pg_restore_bin" --list "$set_dir/database.dump" > /dev/null
 
