@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hasCapability, isReadOnly, type Actor } from "../../src/lib/permissions.ts";
+import { hasCapability, isReadOnly, type Actor } from "../../src/lib/permissions";
 
 function actor(role: Actor["role"], overrides: Partial<Actor> = {}): Actor {
   return { id: "u1", name: "Test", role, canAccessRecipes: false, canAccessFinance: false, ...overrides };
