@@ -36,7 +36,14 @@ if (meta.format !== "rhema-farm-os-backup" || meta.version !== 1) process.exit(1
 if (!meta.media || !Number.isInteger(meta.media.files)) process.exit(1);
 ' "$BACKUP_SET/metadata.json" || fail "Backup metadata is missing or has an unsupported format."
 
-pg_restore --list "$BACKUP_SET/database.dump" > /dev/null || fail "Database dump is unreadable or corrupt."
+db_url="${DATABASE_URL%%\?*}"
+server_major="$(psql "$db_url" -tAc 'SHOW server_version_num' | cut -c1-2)"
+pg_restore_bin="pg_restore"
+if [ -x "/usr/lib/postgresql/$server_major/bin/pg_restore" ]; then
+  pg_restore_bin="/usr/lib/postgresql/$server_major/bin/pg_restore"
+fi
+
+"$pg_restore_bin" --list "$BACKUP_SET/database.dump" > /dev/null || fail "Database dump is unreadable or corrupt."
 
 media_tmp="$(mktemp -d)"
 trap 'rm -rf "$media_tmp"' EXIT
@@ -74,8 +81,7 @@ if [ ! -t 0 ]; then
   esac
 fi
 
-db_url="${DATABASE_URL%%\?*}"
-pg_restore --single-transaction --clean --if-exists --no-owner --no-privileges --dbname="$db_url" "$BACKUP_SET/database.dump" \
+"$pg_restore_bin" --single-transaction --clean --if-exists --no-owner --no-privileges --dbname="$db_url" "$BACKUP_SET/database.dump" \
   || fail "Database restore failed."
 
 mkdir -p "$(dirname "$MEDIA_ROOT")"

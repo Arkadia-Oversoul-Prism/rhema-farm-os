@@ -27,8 +27,16 @@ cleanup() {
 trap cleanup EXIT
 
 db_url="${DATABASE_URL%%\?*}"
-pg_dump "$db_url" --format=custom --no-owner --no-privileges --file="$set_dir/database.dump"
-pg_restore --list "$set_dir/database.dump" > /dev/null
+server_major="$(psql "$db_url" -tAc 'SHOW server_version_num' | cut -c1-2)"
+pg_dump_bin="pg_dump"
+pg_restore_bin="pg_restore"
+if [ -x "/usr/lib/postgresql/$server_major/bin/pg_dump" ]; then
+  pg_dump_bin="/usr/lib/postgresql/$server_major/bin/pg_dump"
+  pg_restore_bin="/usr/lib/postgresql/$server_major/bin/pg_restore"
+fi
+
+"$pg_dump_bin" "$db_url" --format=custom --no-owner --no-privileges --file="$set_dir/database.dump"
+"$pg_restore_bin" --list "$set_dir/database.dump" > /dev/null
 
 tar -czf "$set_dir/media.tar.gz" -C "$MEDIA_ROOT" .
 tar -tzf "$set_dir/media.tar.gz" > /dev/null

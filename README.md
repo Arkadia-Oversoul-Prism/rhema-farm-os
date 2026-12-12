@@ -130,6 +130,8 @@ password) and requires the database name to be typed. Automated restores also ne
 `RESTORE_CONFIRM=<database>` and `RESTORE_ALLOW_NON_PROD=1`, and are limited to database names
 ending in `_test`, `_restore`, `_scratch` or `_drill`.
 
+The scripts use the `pg_dump`/`pg_restore` binaries that match the server's major version when
+they are installed under `/usr/lib/postgresql/<major>/bin`; keep a matching client on the host.
 `npm run test:backup` exercises the success path and every rejection path against disposable
 databases. Store backup sets encrypted, off the application server, and test a restore before
 relying on them.
