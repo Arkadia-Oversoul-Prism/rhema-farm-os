@@ -48,7 +48,7 @@ tar -czf "$set_dir/media.tar.gz" -C "$MEDIA_ROOT" .
 tar -tzf "$set_dir/media.tar.gz" > /dev/null
 
 media_files="$(find "$MEDIA_ROOT" -type f | wc -l | tr -d ' ')"
-media_bytes="$(du -sb "$MEDIA_ROOT" | awk '{print $1}')"
+media_bytes="$(find "$MEDIA_ROOT" -type f -printf '%s\n' | awk '{sum += $1} END {print sum + 0}')"
 node "$(dirname "$0")/backup-metadata.js" "$set_dir/metadata.json" "$media_files" "$media_bytes"
 
 (

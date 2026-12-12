@@ -13,8 +13,8 @@ verified by CI. **Not merged into `main` and not deployed.**
 | Pull request | #1 |
 | Foundation commit | `ca20119a3c23ba87acca1115d2b35a9c727e1c22` |
 | Handover commit | `f1f4f2a` |
-| Remediation commits | `b240b24`, `6e427c9`, `80e1622` |
-| Code head verified by CI | `80e1622` (run `48918631433`) |
+| Remediation commits | `b240b24`, `6e427c9`, `80e1622` (first pass) |
+| Current head and CI | see PR #1; each pass records its CI run |
 | Starting point | Empty directory; the repository later received the contract document on `main` |
 
 The available credential could not create an organisation repository
@@ -112,7 +112,7 @@ Not yet validated with Praise on a physical phone. That remains the decisive usa
 ## 8. Backup and recovery evidence
 
 A backup is one set containing the PostgreSQL dump, the `MEDIA_ROOT` archive, metadata and
-SHA-256 checksums. `npm run test:backup` (2026-12-12) passed 9 scenarios against disposable
+SHA-256 checksums. `npm run test:backup` (2026-12-12) passed 14 scenarios against disposable
 databases:
 
 - backup set contains the dump, media archive, metadata and checksums
@@ -121,6 +121,9 @@ databases:
   matching checksum, missing checksum file, wrong target confirmation, automated restore without
   the non-production flag
 - each rejection left the target database untouched (marker row and zero restored media)
+- archive path/type attacks (absolute path, traversal, symlink) and a media byte-count mismatch
+  are rejected before extraction or restore
+- a forced media-swap failure rolls the database back and preserves the original media
 
 `restore.sh` verifies all components before running `pg_restore`, prints only host/database, and
 restricts automated restores to disposable database names. Backups must be stored encrypted and
@@ -213,3 +216,29 @@ Evidence: `npm test` locally passed 5 unit, 6 atomicity, 11 end-to-end and 9 bac
 CI run `48918631433` passed typecheck, build, unit, atomicity, end-to-end and backup steps on
 PostgreSQL 16. The three commits exist because two CI-only portability fixes followed the
 remediation commit; history was not amended or force-pushed.
+
+## 14. Final integrity pass (2026-12-12)
+
+The second review identified four recovery and verification gaps. All were corrected on the same
+branch; no merge or deployment occurred.
+
+- **Combined restore recovery.** `restore.sh` snapshots the target database with `pg_dump`
+  before restoring, restores the database in one transaction, stages the media, then swaps the
+  directories. If the media swap fails, the database is rolled back from the snapshot and the
+  previous media is restored. The regression test forces the swap to fail with a read-only parent
+  directory and verifies the marker row and original media both survive.
+- **Archive path safety.** Before extraction, every entry must be a flat name under `./`; absolute
+  paths, `..` components, symlinks, hard links and special files are rejected. Extraction uses
+  `--no-same-owner --no-same-permissions`. Three malicious-archive tests cover absolute,
+  traversal and symlink entries and assert nothing is written outside staging.
+- **Media byte verification.** Metadata now records the sum of file bytes, and restore verifies
+  both the file count and the byte total. A tampered metadata byte count is rejected.
+- **Audit coverage inventory.** `docs/audit-inventory.md` lists all 45 service-layer mutation
+  functions with entity, transaction boundary, audit action and rollback behaviour.
+  `tests/unit/audit-coverage.test.ts` enforces: no direct `prisma` writes in services, every
+  writing function has a transaction-bound audit event, no audit call runs outside a transaction,
+  and the 44-action inventory is unchanged. It found one real gap: `resolveBreed` wrote a breed
+  before the animal transaction; it now runs inside the audited transaction.
+
+Evidence: `npm test` locally passed 9 unit, 6 atomicity, 11 end-to-end and 14 backup scenarios
+(40 total). No merge, deployment, production data change or scope expansion occurred.

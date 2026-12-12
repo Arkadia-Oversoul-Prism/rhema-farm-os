@@ -6,6 +6,7 @@ import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../acce
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
+import type { Prisma } from "@prisma/client";
 
 const speciesEnum = z.enum(["RABBIT", "DOG", "FISH", "POULTRY", "OTHER"]);
 const sexEnum = z.enum(["MALE", "FEMALE", "UNKNOWN"]);
@@ -35,14 +36,19 @@ export const animalInput = z.object({
   notes: z.string().trim().max(2000).optional()
 });
 
-async function resolveBreed(species: string, breedId?: string, breedName?: string) {
+async function resolveBreed(
+  tx: Prisma.TransactionClient,
+  species: string,
+  breedId?: string,
+  breedName?: string
+) {
   if (breedId) {
-    const breed = requireFound(await prisma.breed.findUnique({ where: { id: breedId } }), "Breed not found.");
+    const breed = requireFound(await tx.breed.findUnique({ where: { id: breedId } }), "Breed not found.");
     if (breed.species !== species) throw new ApiError(400, "The breed does not match the animal species.");
     return breed.id;
   }
   if (breedName) {
-    const breed = await prisma.breed.upsert({
+    const breed = await tx.breed.upsert({
       where: { species_name: { species: species as never, name: breedName } },
       update: {},
       create: { species: species as never, name: breedName }
@@ -76,11 +82,11 @@ export async function createAnimal(actor: Actor, input: unknown) {
   }
   if (data.status === "SOLD") throw new ApiError(400, "Record sales through an order so the sale is traceable.");
   await validateParentage(data.species, data.sireId, data.damId);
-  const breedId = await resolveBreed(data.species, data.breedId, data.breedName);
 
   return withAudit(
-    (tx) =>
-      tx.animal.create({
+    async (tx) => {
+      const breedId = await resolveBreed(tx, data.species, data.breedId, data.breedName);
+      return tx.animal.create({
         data: {
           divisionId: data.divisionId,
           locationId: data.locationId ?? null,
@@ -103,7 +109,8 @@ export async function createAnimal(actor: Actor, input: unknown) {
           notes: data.notes,
           createdById: actor.id
         }
-      }),
+      });
+    },
     (animal) => ({
       actorId: actor.id,
       action: "animal.create",
@@ -134,11 +141,11 @@ export async function updateAnimal(actor: Actor, animalId: string, input: unknow
     if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
   await validateParentage(animal.species, data.sireId, data.damId);
-  const breedId = await resolveBreed(animal.species, data.breedId, data.breedName);
 
   return withAudit(
-    (tx) =>
-      tx.animal.update({
+    async (tx) => {
+      const breedId = await resolveBreed(tx, animal.species, data.breedId, data.breedName);
+      return tx.animal.update({
         where: { id: animal.id },
         data: {
           locationId: data.locationId === undefined ? undefined : data.locationId,
@@ -159,7 +166,8 @@ export async function updateAnimal(actor: Actor, animalId: string, input: unknow
           litterId: data.litterId,
           notes: data.notes
         }
-      }),
+      });
+    },
     (updated) => ({
       actorId: actor.id,
       action: "animal.update",

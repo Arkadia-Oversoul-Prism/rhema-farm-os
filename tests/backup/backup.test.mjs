@@ -40,6 +40,12 @@ function migrate(url) {
   });
 }
 
+function resetMedia() {
+  fs.rmSync(mediaRestored, { recursive: true, force: true });
+  fs.mkdirSync(mediaRestored, { recursive: true });
+  fs.writeFileSync(path.join(mediaRestored, "original.bin"), Buffer.from("original-media"));
+}
+
 function resetTarget() {
   recreateDatabase(TARGET_DB);
   migrate(TARGET_URL);
@@ -47,6 +53,36 @@ function resetTarget() {
     TARGET_URL,
     `INSERT INTO "Customer" (id, name, "createdAt") VALUES ('keep-me', 'Keep me', now());`
   );
+  resetMedia();
+}
+
+function replaceMediaArchive(setDir, kind, escapeName) {
+  const script = String.raw`
+import io, sys, tarfile
+path, kind, escape = sys.argv[1], sys.argv[2], sys.argv[3]
+data = b"malicious-payload"
+with tarfile.open(path, "w:gz") as archive:
+    if kind == "absolute":
+        info = tarfile.TarInfo("/tmp/" + escape)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    elif kind == "traversal":
+        info = tarfile.TarInfo("../" + escape)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    elif kind == "symlink":
+        info = tarfile.TarInfo("./link")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc/passwd"
+        archive.addfile(info)
+`;
+  execFileSync("python3", ["-c", script, path.join(setDir, "media.tar.gz"), kind, escapeName]);
+  const metadataPath = path.join(setDir, "metadata.json");
+  const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  metadata.media.files = kind === "symlink" ? 0 : 1;
+  metadata.media.bytes = kind === "symlink" ? 0 : Buffer.byteLength("malicious-payload");
+  fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2) + "\n");
+  execFileSync("bash", ["-c", `cd "${setDir}" && sha256sum database.dump media.tar.gz metadata.json > checksums.sha256`]);
 }
 
 function runRestore(setDir, { confirm = TARGET_DB, allowNonProd = true } = {}) {
@@ -157,6 +193,10 @@ test("backup set contains database, media, metadata and checksums", () => {
   assert.equal(metadata.format, "rhema-farm-os-backup");
   assert.equal(metadata.version, 1);
   assert.equal(metadata.media.files, 2);
+  const sourceBytes = fs
+    .readdirSync(mediaSource)
+    .reduce((sum, entry) => sum + fs.statSync(path.join(mediaSource, entry)).size, 0);
+  assert.equal(metadata.media.bytes, sourceBytes);
   assert.equal(metadata.database.name, SOURCE_DB);
   assert.ok(!JSON.stringify(metadata).includes("rhema_dev_password"), "metadata must not contain credentials");
 });
@@ -224,4 +264,89 @@ test("restore rejects an incorrect target confirmation", () => {
 test("restore refuses an automated restore without the non-production flag", () => {
   resetTarget();
   expectRejected(runRestore(backupSet, { allowNonProd: false }), "missing non-production flag");
+});
+
+test("restore rejects an absolute-path archive entry", () => {
+  resetTarget();
+  const copy = copySet();
+  const escapeName = `rhema-escape-${randomBytes(4).toString("hex")}.txt`;
+  replaceMediaArchive(copy, "absolute", escapeName);
+  const result = runRestore(copy);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unsafe archive/);
+  assert.equal(psql(TARGET_URL, `SELECT count(*) FROM "Customer" WHERE id = 'keep-me'`), "1");
+  assert.equal(psql(TARGET_URL, 'SELECT count(*) FROM "Media"'), "0");
+  assert.ok(!fs.existsSync(path.join("/tmp", escapeName)), "nothing may be written outside the staging directory");
+});
+
+test("restore rejects a parent-directory traversal entry", () => {
+  resetTarget();
+  const copy = copySet();
+  const escapeName = `rhema-escape-${randomBytes(4).toString("hex")}.txt`;
+  replaceMediaArchive(copy, "traversal", escapeName);
+  const result = runRestore(copy);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unsafe archive/);
+  assert.equal(psql(TARGET_URL, `SELECT count(*) FROM "Customer" WHERE id = 'keep-me'`), "1");
+  assert.equal(psql(TARGET_URL, 'SELECT count(*) FROM "Media"'), "0");
+  assert.ok(!fs.existsSync(path.join(workspace, escapeName)), "nothing may escape the staging directory");
+});
+
+test("restore rejects a symlink archive entry", () => {
+  resetTarget();
+  const copy = copySet();
+  replaceMediaArchive(copy, "symlink", "unused");
+  const result = runRestore(copy);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unsafe archive/);
+  assert.equal(psql(TARGET_URL, `SELECT count(*) FROM "Customer" WHERE id = 'keep-me'`), "1");
+  assert.equal(psql(TARGET_URL, 'SELECT count(*) FROM "Media"'), "0");
+  assert.ok(!fs.existsSync(path.join(mediaRestored, "link")), "no symlink may be created");
+});
+
+test("restore rejects a media byte-count mismatch", () => {
+  resetTarget();
+  const copy = copySet();
+  const metadataPath = path.join(copy, "metadata.json");
+  const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  metadata.media.bytes += 1;
+  fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2) + "\n");
+  execFileSync("bash", ["-c", `cd "${copy}" && sha256sum database.dump media.tar.gz metadata.json > checksums.sha256`]);
+
+  const result = runRestore(copy);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /bytes/);
+  assert.equal(psql(TARGET_URL, `SELECT count(*) FROM "Customer" WHERE id = 'keep-me'`), "1");
+  assert.equal(psql(TARGET_URL, 'SELECT count(*) FROM "Media"'), "0");
+});
+
+test("a failed media swap rolls the database back and keeps the old media", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("permission-based failure injection needs a non-root user");
+    return;
+  }
+  resetTarget();
+  const parent = path.dirname(mediaRestored);
+  const original = fs.readFileSync(path.join(mediaRestored, "original.bin"));
+  fs.chmodSync(parent, 0o500);
+  let result;
+  try {
+    result = runRestore(backupSet);
+  } finally {
+    fs.chmodSync(parent, 0o700);
+  }
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /Media directory could not be moved aside|rolled back/);
+  assert.equal(
+    psql(TARGET_URL, `SELECT count(*) FROM "Customer" WHERE id = 'keep-me'`),
+    "1",
+    "the database must be rolled back to its pre-restore state"
+  );
+  assert.equal(psql(TARGET_URL, 'SELECT count(*) FROM "Media"'), "0");
+  assert.deepEqual(
+    fs.readFileSync(path.join(mediaRestored, "original.bin")),
+    original,
+    "the original media must survive a failed swap"
+  );
 });

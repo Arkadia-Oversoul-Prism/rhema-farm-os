@@ -132,6 +132,10 @@ ending in `_test`, `_restore`, `_scratch` or `_drill`.
 
 The scripts use the `pg_dump`/`pg_restore` binaries that match the server's major version when
 they are installed under `/usr/lib/postgresql/<major>/bin`; keep a matching client on the host.
+Before extraction, the restore validates every archive entry: absolute paths, parent-directory
+traversal, symlinks, hard links and special files are rejected. It verifies both the file count
+and the total media bytes against the metadata. It also snapshots the target database first; if
+the media swap fails, the database is rolled back and the previous media directory is kept.
 `npm run test:backup` exercises the success path and every rejection path against disposable
 databases. Store backup sets encrypted, off the application server, and test a restore before
 relying on them.
@@ -156,6 +160,8 @@ Do not deploy to production from this repository without explicit authorisation.
   passwords out of band.
 - Media is stored on the local filesystem; a shared object store is needed before running more
   than one application instance.
+- A restore snapshots the target database before restoring, so it needs temporary disk roughly
+  equal to the database size.
 - Financial reports show recorded transactions only; they are not audited statements and do not
   compute profit.
 - No SMS, WhatsApp or automatic messaging, by design.
