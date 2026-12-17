@@ -4,7 +4,7 @@ import { Notice } from "@/components/Notice";
 import { requirePageActor } from "@/lib/session";
 import { listAiAuthorizations } from "@/lib/services/ai";
 import { isReadOnly } from "@/lib/permissions";
-import { grantAiAccessAction, revokeAiAccessAction } from "@/app/actions/ai";
+import { grantAiAccessAction, revokeAiAccessAction, revokeAiConnectionAction } from "@/app/actions/ai";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,15 @@ export default async function AdminAiPage({
   return (
     <AppShell actor={actor} title="AI access" subtitle="Explicit, per-person AI data authorization.">
       <Notice
-        ok={ok === "granted" ? "AI authorization updated." : ok === "revoked" ? "AI authorization revoked." : ok}
+        ok={
+          ok === "granted"
+            ? "AI authorization updated."
+            : ok === "revoked"
+              ? "AI authorization revoked."
+              : ok === "connection-revoked"
+                ? "AI connection revoked."
+                : ok
+        }
         error={error}
       />
       <div className="alert error">
@@ -73,8 +81,16 @@ export default async function AdminAiPage({
                         <span className="muted">none</span>
                       ) : (
                         activeGrants.map((connection) => (
-                          <div key={connection.id}>
-                            {connection.client.name} <span className="muted">({connection.scopes.join(", ")})</span>
+                          <div key={connection.id} style={{ display: "grid", gap: 4 }}>
+                            <span>
+                              {connection.client.name} <span className="muted">({connection.scopes.join(", ")})</span>
+                            </span>
+                            <form action={revokeAiConnectionAction}>
+                              <input type="hidden" name="grantId" value={connection.id} />
+                              <button className="btn danger small" type="submit">
+                                Revoke connection
+                              </button>
+                            </form>
                           </div>
                         ))
                       )}
@@ -89,7 +105,11 @@ export default async function AdminAiPage({
                           <form action={grantAiAccessAction}>
                             <input type="hidden" name="userId" value={user.id} />
                             <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                              <input type="checkbox" name="write" defaultChecked={Boolean(grant && !grant.revokedAt)} />
+                              <input
+                                type="checkbox"
+                                name="write"
+                                defaultChecked={Boolean(grant && !grant.revokedAt && grant.scopes.includes("ai:data:write"))}
+                              />
                               Grant ai:data:write
                             </label>
                             <input name="note" placeholder="Reason (optional)" maxLength={500} />

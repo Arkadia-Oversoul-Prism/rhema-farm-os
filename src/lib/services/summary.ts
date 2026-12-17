@@ -82,6 +82,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
     .filter((order) => order.outstanding > 0.004);
 
   const ingredientRows = await prisma.ingredient.findMany({
+    where: actor.orgId ? { orgId: actor.orgId } : {},
     select: { id: true, name: true, unit: true, reorderLevel: true, movements: { select: { kind: true, quantity: true } } }
   });
   const lowIngredients = ingredientRows
@@ -116,6 +117,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
 
   const recentAudit = hasCapability(actor, "audit:read")
     ? await prisma.auditEvent.findMany({
+        where: actor.orgId ? { orgId: actor.orgId } : {},
         orderBy: { createdAt: "desc" },
         take: 10,
         include: { actor: { select: { name: true } } }

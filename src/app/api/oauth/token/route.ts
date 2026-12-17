@@ -1,5 +1,6 @@
 import { ApiError } from "@/lib/errors";
 import { ZodError } from "zod";
+import { readTextWithLimit } from "@/lib/http";
 import { exchangeAuthorizationCode, refreshAccessToken } from "@/lib/services/ai";
 
 export const dynamic = "force-dynamic";
@@ -12,10 +13,10 @@ const NO_STORE = {
 
 function oauthError(error: unknown): Response {
   if (error instanceof ApiError) {
-    return new Response(JSON.stringify({ error: "invalid_grant", error_description: error.message }), {
-      status: 400,
-      headers: NO_STORE
-    });
+    return new Response(
+      JSON.stringify({ error: error.status === 413 ? "invalid_request" : "invalid_grant", error_description: error.message }),
+      { status: error.status === 413 ? 413 : 400, headers: NO_STORE }
+    );
   }
   if (error instanceof ZodError) {
     return new Response(JSON.stringify({ error: "invalid_request", error_description: "Invalid token request." }), {
@@ -38,7 +39,12 @@ export async function POST(request: Request) {
       headers: NO_STORE
     });
   }
-  const form = new URLSearchParams(await request.text());
+  let form: URLSearchParams;
+  try {
+    form = new URLSearchParams(await readTextWithLimit(request, 64 * 1024));
+  } catch (error) {
+    return oauthError(error);
+  }
   const payload = {
     grant_type: form.get("grant_type") ?? "",
     code: form.get("code") ?? undefined,

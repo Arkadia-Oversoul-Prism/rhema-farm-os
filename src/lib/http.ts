@@ -38,9 +38,48 @@ export function route(
   };
 }
 
-export async function readJson(request: Request): Promise<unknown> {
+const DEFAULT_JSON_BYTES = 1024 * 1024;
+
+/**
+ * Reads a request body without ever buffering more than maxBytes. The
+ * Content-Length header is checked first, then the stream is capped so a
+ * missing or dishonest header cannot bypass the limit.
+ */
+export async function readBodyWithLimit(request: Request, maxBytes: number): Promise<Buffer> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new ApiError(413, `The request body exceeds the ${maxBytes}-byte limit.`);
+  }
+  if (!request.body) return Buffer.alloc(0);
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
   try {
-    return await request.json();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError(413, `The request body exceeds the ${maxBytes}-byte limit.`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function readTextWithLimit(request: Request, maxBytes: number): Promise<string> {
+  return (await readBodyWithLimit(request, maxBytes)).toString("utf8");
+}
+
+export async function readJson(request: Request, maxBytes = DEFAULT_JSON_BYTES): Promise<unknown> {
+  const text = await readTextWithLimit(request, maxBytes);
+  try {
+    return JSON.parse(text);
   } catch {
     throw new ApiError(400, "Expected a JSON request body.");
   }

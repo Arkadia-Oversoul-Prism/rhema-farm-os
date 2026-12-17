@@ -55,7 +55,8 @@ export async function stageImportBatch(
   file: Buffer,
   input: unknown,
   orgId?: string,
-  source = "web"
+  source = "web",
+  client?: { id: string; name: string; trusted: boolean } | null
 ) {
   if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   const data = stageInput.parse(input);
@@ -63,6 +64,9 @@ export async function stageImportBatch(
   const definition = entity(spec.entity);
   if (!definition.importable) throw new ApiError(400, "This entity cannot be imported.");
   const org = orgId ?? (await actorOrgId(actor));
+  if (actor.orgId && actor.orgId !== org) {
+    throw new ApiError(403, "The import belongs to another organisation.");
+  }
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
 
   const existing = await prisma.aiImportBatch.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
@@ -98,7 +102,16 @@ export async function stageImportBatch(
         entityId: created.id,
         divisionId: created.divisionId,
         source,
-        context: { filename: created.originalFilename, fileHash, fileSize: created.fileSize, entityName: created.entityName }
+        context: {
+          orgId: created.orgId,
+          filename: created.originalFilename,
+          fileHash,
+          fileSize: created.fileSize,
+          entityName: created.entityName,
+          aiClientId: client?.id ?? null,
+          aiClientName: client?.name ?? null,
+          aiClientTrusted: client?.trusted ?? null
+        }
       })
     );
     return { batch, replay: false };
@@ -110,6 +123,9 @@ export async function stageImportBatch(
 
 async function loadBatch(actor: Actor, batchId: string) {
   const batch = requireFound(await prisma.aiImportBatch.findUnique({ where: { id: batchId } }), "Import batch not found.");
+  if (actor.orgId && batch.orgId !== actor.orgId) {
+    throw new ApiError(403, "This import belongs to another organisation.");
+  }
   if (batch.userId !== actor.id && !hasCapability(actor, "audit:read")) {
     throw new ApiError(403, "You cannot access another account's import.");
   }
@@ -181,7 +197,7 @@ async function buildServiceValues(
   let supplierId: string | undefined;
   if (values.supplierName) {
     const supplier = await prisma.supplier.findFirst({
-      where: { name: { equals: String(values.supplierName), mode: "insensitive" } }
+      where: { orgId: lookups.orgId, name: { equals: String(values.supplierName), mode: "insensitive" } }
     });
     if (!supplier) {
       errors.push(`Supplier "${values.supplierName}" was not found.`);
@@ -277,7 +293,7 @@ async function buildServiceValues(
   }
 }
 
-async function findExisting(entityName: string, values: Record<string, unknown>) {
+async function findExisting(entityName: string, values: Record<string, unknown>, orgId: string) {
   switch (entityName) {
     case "animal":
       return prisma.animal.findUnique({
@@ -288,11 +304,14 @@ async function findExisting(entityName: string, values: Record<string, unknown>)
         where: { divisionId_label: { divisionId: String(values.divisionId), label: String(values.label) } }
       });
     case "ingredient":
-      return prisma.ingredient.findUnique({ where: { name: String(values.name) } });
+      return prisma.ingredient.findUnique({
+        where: { orgId_name: { orgId, name: String(values.name) } }
+      });
     case "customer": {
       const phone = values.phone ? String(values.phone) : null;
       return prisma.customer.findFirst({
         where: {
+          orgId,
           name: { equals: String(values.name), mode: "insensitive" },
           ...(phone ? { phone } : {})
         }
@@ -300,11 +319,11 @@ async function findExisting(entityName: string, values: Record<string, unknown>)
     }
     case "asset":
       return prisma.asset.findFirst({
-        where: { divisionId: String(values.divisionId), name: { equals: String(values.name), mode: "insensitive" } }
+        where: { division: { orgId }, divisionId: String(values.divisionId), name: { equals: String(values.name), mode: "insensitive" } }
       });
     case "task":
       return prisma.task.findFirst({
-        where: { divisionId: String(values.divisionId), title: { equals: String(values.title), mode: "insensitive" } }
+        where: { division: { orgId }, divisionId: String(values.divisionId), title: { equals: String(values.title), mode: "insensitive" } }
       });
     default:
       return null;
@@ -324,6 +343,8 @@ export async function prepareImportBatch(
   context: {
     orgId: string;
     clientId?: string | null;
+    clientName?: string | null;
+    clientTrusted?: boolean;
     grantId?: string | null;
     requestId: string;
     source: string;
@@ -332,6 +353,9 @@ export async function prepareImportBatch(
   if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   const data = prepareInput.parse(input);
   const batch = requireFound(await prisma.aiImportBatch.findUnique({ where: { id: data.batchId } }), "Import batch not found.");
+  if (actor.orgId && actor.orgId !== context.orgId) {
+    throw new ApiError(403, "The import belongs to another organisation.");
+  }
   if (batch.userId !== actor.id) throw new ApiError(403, "This import belongs to another account.");
   if (batch.orgId !== context.orgId) throw new ApiError(403, "This import belongs to another organisation.");
 
@@ -404,7 +428,7 @@ export async function prepareImportBatch(
     seen.add(key);
 
     try {
-      const existing = await findExisting(definition.name, serviceValues);
+      const existing = await findExisting(definition.name, serviceValues, batch.orgId);
       if (existing) {
         if (mode === "create_only") {
           rows.push({
@@ -513,6 +537,8 @@ export async function prepareImportBatch(
       actor,
       orgId: batch.orgId,
       clientId: context.clientId,
+      clientName: context.clientName,
+      clientTrusted: context.clientTrusted,
       grantId: context.grantId,
       requestId: context.requestId,
       idempotencyKey: data.idempotencyKey,
@@ -568,7 +594,10 @@ export async function importStatus(actor: Actor, batchId: string) {
   for (const row of rows) counts[row.status] = (counts[row.status] ?? 0) + 1;
   const audit = pending
     ? await prisma.auditEvent.findMany({
-        where: { OR: [{ entityType: "AiPendingOperation", entityId: pending.id }, { requestId: pending.requestId }] },
+        where: {
+          orgId: batch.orgId,
+          OR: [{ entityType: "AiPendingOperation", entityId: pending.id }, { requestId: pending.requestId }]
+        },
         orderBy: { createdAt: "asc" },
         include: { actor: { select: { id: true, name: true, role: true } } }
       })

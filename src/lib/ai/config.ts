@@ -43,6 +43,38 @@ export function maxImportRows(): number {
   return Number.isFinite(configured) && configured > 0 ? configured : 5000;
 }
 
-export function sourceLabel(clientName: string | null | undefined): string {
-  return `ai:${(clientName || "mcp").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 40)}`;
+export function maxImportColumns(): number {
+  const configured = Number(process.env.AI_IMPORT_MAX_COLUMNS);
+  return Number.isFinite(configured) && configured > 0 ? configured : 200;
+}
+
+export function maxWorkbookUncompressedBytes(): number {
+  const configured = Number(process.env.AI_IMPORT_MAX_UNCOMPRESSED_BYTES);
+  return Number.isFinite(configured) && configured > 0 ? configured : 100 * 1024 * 1024;
+}
+
+export function maxWorkbookZipEntries(): number {
+  const configured = Number(process.env.AI_IMPORT_MAX_ZIP_ENTRIES);
+  return Number.isFinite(configured) && configured > 0 ? configured : 2000;
+}
+
+export function maxWorkbookEntryUncompressedBytes(): number {
+  const configured = Number(process.env.AI_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES);
+  return Number.isFinite(configured) && configured > 0 ? configured : 50 * 1024 * 1024;
+}
+
+/** The OAuth client id is server-issued; the display name is not authoritative. */
+export function sourceLabel(clientId: string | null | undefined): string {
+  return `ai:client:${(clientId || "unknown").trim().replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80)}`;
+}
+
+export function trustedClientIds(): string[] {
+  return (process.env.AI_TRUSTED_CLIENT_IDS || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+export function isTrustedClient(clientId: string): boolean {
+  return trustedClientIds().includes(clientId);
 }

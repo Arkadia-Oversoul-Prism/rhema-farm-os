@@ -26,7 +26,7 @@ The gateway exposes application capabilities, never SQL or database credentials.
 - `resolveAiPrincipal()` verifies the token signature, issuer, audience and expiry, then reloads the `AiOAuthGrant`, user, client and organisation from the database. A token whose user, organisation or grant no longer matches is rejected.
 - A user-supplied `actorId` or `userId` argument is rejected. The tool layer never uses it as identity.
 - `Actor` now carries `orgId` for real sessions and AI principals. Division access checks reject a division that belongs to another organisation.
-- The AI client name is stored as a source label such as `ai:claude` or `ai:chatgpt`. It is never written to `AuditEvent.actorId`.
+- The OAuth client id is stored as an authoritative source label such as `ai:client:rhema_...`. The client display name and the optional `AI_TRUSTED_CLIENT_IDS` list are audit metadata only and never grant permission. The AI platform is never written to `AuditEvent.actorId`.
 
 ## Permission model
 
@@ -141,7 +141,7 @@ Every successful mutation writes audit events in the same transaction:
 - `ai.operation.prepare`, `ai.operation.confirm`, `ai.operation.commit` for governed operations,
 - `ai.import.stage`, `ai.import.prepare` for imports.
 
-The audit context contains the human `actorId`, `orgId`, division scope where applicable, AI client id/name, source (`ai:claude`, `ai:chatgpt`, ...), request id, operation id, import batch id, confirmation id and before/after values. Tokens, passwords and secrets are never logged.
+The audit context contains the human `actorId`, `orgId`, division scope where applicable, AI client id/name, source (`ai:client:<client_id>`), request id, operation id, import batch id, confirmation id and before/after values. Tokens, passwords and secrets are never logged.
 
 If audit persistence fails, `withAudit()`/`recordAudit()` and the business mutation share one transaction, so the mutation rolls back. The atomicity suite proves this with a PostgreSQL trigger that rejects `AuditEvent` inserts.
 
@@ -165,6 +165,16 @@ Remote MCP/connector availability and UI wording vary by plan and release. If a 
 
 The public connection page is served at `/docs/ai-connections`.
 
+## Security hardening added in this review
+
+- Consent scope handling: the server intersects requested scopes with the account's allowed scopes. A read-only request cannot silently become a write connection. Re-consent revokes older authorization codes, refresh tokens and access tokens for that connection.
+- Access tokens are recorded in `AiAccessToken`; every request rejects a missing, revoked or expired record, not only a valid JWT signature.
+- `POST /api/oauth/revoke` accepts access and refresh tokens with an optional `token_type_hint`; unknown tokens return 200 per RFC 7009, while missing tokens and unsupported hints return 400.
+- Administrators can revoke one AI connection without changing the human's role or password.
+- Request bodies are bounded before parsing: 1 MiB for JSON, 64 KiB for OAuth form posts, 2 MiB for MCP, and the configured upload limit for multipart imports.
+- Workbooks pass a ZIP preflight before ExcelJS inflates them: ZIP64, encrypted entries, path traversal, excessive entry counts, per-entry expansion and total expansion are rejected. Worksheet row and column limits are enforced during parsing.
+- Organisation scoping covers shared master data and audit reads: `Supplier`, `Ingredient`, `Recipe`, `Customer` and `AuditEvent` are filtered by the actor's organisation. Cross-organisation reads return not found or forbidden.
+
 ## Environment variables
 
 See `.env.example`. Relevant values:
@@ -177,13 +187,18 @@ See `.env.example`. Relevant values:
 - `IMPORT_ROOT` — workbook storage directory; defaults to `./storage/imports`.
 - `AI_IMPORT_MAX_BYTES` — upload limit; default 10 MiB.
 - `AI_IMPORT_MAX_ROWS` — row limit; default 5000.
+- `AI_IMPORT_MAX_COLUMNS` — worksheet column limit; default 200.
+- `AI_IMPORT_MAX_UNCOMPRESSED_BYTES` — total ZIP expansion limit; default 100 MiB.
+- `AI_IMPORT_MAX_ZIP_ENTRIES` — archive entry limit; default 2000.
+- `AI_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES` — per-entry expansion limit; default 50 MiB.
+- `AI_TRUSTED_CLIENT_IDS` — optional comma-separated first-party client ids for audit context; display only, never authorization.
 - `MEDIA_ROOT` — existing media storage; unchanged.
 
 No secret values are committed.
 
 ## Deployment and migration
 
-The migration is `prisma/migrations/20261217014018_ai_governance`.
+The migrations are `prisma/migrations/20261217014018_ai_governance` and `prisma/migrations/20261217050000_ai_governance_security`. The security migration adds organisation ownership and the access-token record table; it backfills existing master data before enforcing `NOT NULL`.
 
 For a disposable or staging database only:
 
@@ -212,19 +227,22 @@ Executed in the implementation workspace against a disposable PostgreSQL databas
 | Command | Result |
 | --- | --- |
 | `npx tsc --noEmit` | Pass |
-| `npm run test:unit` | 14 passed, 0 failed |
+| `npm run test:unit` | 17 passed, 0 failed |
 | `npm run test:atomic` | 7 passed, 0 failed |
-| `npm run test:e2e` | 24 passed, 0 failed (13 AI governance + 11 existing workflow/regression) |
+| `npm run test:e2e` | 27 passed, 0 failed (16 AI governance + 11 existing workflow/regression) |
 | `npm run build` | Pass |
+| `npm run test:backup` | Not run in this container: `psql`/`pg_dump` are not installed; unrelated to this change |
 
 The AI end-to-end suite proves:
 
 - Prestige, Praise and Daddy resolve to the correct human id through both Claude and ChatGPT.
 - Prestige and Praise create and update records through Claude and ChatGPT; Praise also writes through a third client (Gemini).
-- The persisted `createdById` is the human, and the audit `source` is `ai:claude`, `ai:chatgpt` or `ai:gemini`.
+- The persisted `createdById` is the human, and the audit `source` is `ai:client:<client_id>` for the originating client.
 - Daddy can read but cannot create, update, bulk prepare, confirm, delete or impersonate another actor. His role remains `EXECUTIVE` and he has no `AiAuthorization`.
 - Fabricated `actorId`/`userId` arguments are rejected.
-- Invalid tokens, inactive users, revoked connections and revoked grants are denied.
+- Invalid tokens, inactive users, revoked access tokens, revoked connections and revoked grants are denied.
+- A read-only consent request stays read-only for Prestige and Praise; re-consent invalidates tokens issued under the old scope.
+- Cross-organisation reads are denied for animals, suppliers, ingredients, customers, recipes and audit events.
 - Cross-organisation reads and writes are denied.
 - Praise cannot read recipes or finance, cannot create finance records, cannot create divisions and cannot write outside his divisions.
 - Bulk operations require a human confirmation, cannot be transferred, expire, reject a changed preview and do not commit twice.
@@ -237,12 +255,12 @@ Created:
 
 - `src/lib/services/ai.ts` — authorizations, OAuth grants/tokens, pending operations, commit and status.
 - `src/lib/services/imports.ts` — workbook staging, preparation and transactional import.
-- `src/lib/ai/auth.ts`, `config.ts`, `tokens.ts`, `protocol.ts`, `tools.ts`, `entities.ts`, `import-specs.ts`, `workbook.ts`, `import-storage.ts`.
-- `src/app/api/mcp/route.ts`, `src/app/api/oauth/*`, `src/app/api/admin/ai-authorizations/*`, `src/app/api/ai/*`, `src/app/well-known/[...path]/route.ts`.
+- `src/lib/ai/auth.ts`, `config.ts`, `tokens.ts`, `protocol.ts`, `tools.ts`, `entities.ts`, `import-specs.ts`, `workbook.ts`, `zip.ts`, `import-storage.ts`.
+- `src/app/api/mcp/route.ts`, `src/app/api/oauth/*`, `src/app/api/admin/ai-authorizations/*`, `src/app/api/admin/ai-connections/[grantId]/route.ts`, `src/app/api/ai/*`, `src/app/well-known/[...path]/route.ts`.
 - `src/app/oauth/authorize/page.tsx`, `src/app/ai/pending/[id]/page.tsx`, `src/app/admin/ai/page.tsx`, `src/app/docs/ai-connections/page.tsx`.
 - `src/app/actions/ai.ts`.
-- `prisma/migrations/20261217014018_ai_governance/`.
-- `tests/unit/ai-governance.test.ts`, `tests/e2e/ai-governance.test.mjs`.
+- `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`.
+- `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/e2e/ai-governance.test.mjs`.
 
 Changed:
 
@@ -259,8 +277,10 @@ Changed:
 
 ## Unresolved limitations
 
-- The schema is effectively single-organisation for records without a division (for example ingredients, customers, suppliers and audit events). Division-bound operations enforce the organisation; a true multi-organisation deployment would need an explicit `orgId` on those tables.
+- Shared master data (`Supplier`, `Ingredient`, `Recipe`, `Customer`) and `AuditEvent` now carry an organisation owner and are scoped in reads, writes and imports. `AuditEvent.orgId` remains nullable for client-registration events that have no human actor.
 - The AI grant has two scopes (`ai:data:read`, `ai:data:write`), not per-entity scopes. Per-entity limits come from the existing role, division and service rules.
+- OAuth consent is explicit: the server issues only the requested scopes that the account is allowed to hold. Re-consent revokes older codes and tokens for that connection. Access tokens are tracked server-side so revocation takes effect immediately.
+- Remote MCP and connector support varies by vendor and plan; the tests exercise the standards-based boundary with real OAuth and MCP calls, not the vendor-hosted UI.
 - There is no delete tool and no destructive bulk replacement.
 - The consent page and confirmation page require a normal signed-in browser session. There is no email or mobile approval channel.
 - Client support for remote MCP connectors varies. The server implements discovery, dynamic registration, authorization code + PKCE and the MCP endpoint; a client that cannot complete that flow cannot connect.

@@ -42,7 +42,7 @@ export default async function PendingOperationPage({
 
   const preview = (operation.preview ?? {}) as Preview;
   const rows = preview.rows ?? [];
-  const canConfirm = operation.status === "PENDING" && operation.committedAt === null;
+  const canConfirm = operation.isOwner === true && operation.status === "PENDING" && operation.committedAt === null;
 
   return (
     <AppShell actor={actor} title="Pending operation" subtitle={operation.summary}>

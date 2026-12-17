@@ -8,17 +8,27 @@ import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import {
   AI_SCOPE_READ,
   AI_SCOPE_WRITE,
+  AI_SCOPES,
   ACCESS_TOKEN_TTL_SECONDS,
   AUTHORIZATION_CODE_TTL_SECONDS,
   CONFIRMATION_TTL_SECONDS,
   PENDING_OPERATION_TTL_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
+  isTrustedClient,
   issuer,
   mcpResourceUrl,
   sourceLabel,
   tokenSecret
 } from "../ai/config";
-import { previewHash, randomToken, sha256, signAccessToken, verifyPkce } from "../ai/tokens";
+import {
+  TokenError,
+  previewHash,
+  randomToken,
+  sha256,
+  signAccessToken,
+  verifyAccessToken,
+  verifyPkce
+} from "../ai/tokens";
 import { entity } from "../ai/entities";
 import { requireFound } from "./common";
 
@@ -32,6 +42,27 @@ const grantInput = z.object({
   note: z.string().trim().max(500).optional(),
   revokeConnections: z.boolean().optional()
 });
+
+function normalizeRequestedScopes(requested: string[] | undefined): string[] {
+  const scopes = [...new Set((requested ?? []).map((scope) => scope.trim()).filter(Boolean))];
+  if (scopes.length === 0) return [AI_SCOPE_READ];
+  for (const scope of scopes) {
+    if (!AI_SCOPES.includes(scope as (typeof AI_SCOPES)[number])) {
+      throw new ApiError(400, `Unknown scope: ${scope}.`);
+    }
+  }
+  if (!scopes.includes(AI_SCOPE_READ)) throw new ApiError(400, "ai:data:read is required.");
+  return scopes;
+}
+
+/** The stored consent scopes are the upper bound; current grant scopes can only reduce them. */
+function effectiveScopes(stored: string[], grantScopes: string[]): string[] {
+  const scopes = stored.filter((scope) => grantScopes.includes(scope));
+  if (!scopes.includes(AI_SCOPE_READ)) {
+    throw new ApiError(400, "The connection no longer permits ai:data:read.");
+  }
+  return [...new Set(scopes)];
+}
 
 function requireUserManager(actor: Actor): void {
   if (!hasCapability(actor, "user:manage")) {
@@ -56,7 +87,7 @@ export async function grantAiAuthorization(actor: Actor, input: unknown) {
   if (isReadOnly({ id: user.id, name: user.name, role: user.role, canAccessRecipes: false, canAccessFinance: false })) {
     throw new ApiError(403, "The EXECUTIVE role is read-only and can never receive ai:data:write.");
   }
-  const scopes = [...new Set(data.scopes ?? [AI_SCOPE_READ, AI_SCOPE_WRITE])];
+  const scopes = [...new Set(data.scopes ?? [AI_SCOPE_READ])];
   if (!scopes.includes(AI_SCOPE_READ)) throw new ApiError(400, "ai:data:read is required.");
 
   return withAudit(
@@ -109,8 +140,13 @@ export async function revokeAiAuthorization(actor: Actor, input: unknown) {
         data: { revokedAt: new Date(), revokedById: actor.id }
       });
       const grants = await tx.aiOAuthGrant.findMany({ where: { userId: user.id }, select: { id: true } });
+      const grantIds = grants.map((grant) => grant.id);
       await tx.aiRefreshToken.updateMany({
-        where: { grantId: { in: grants.map((grant) => grant.id) }, revokedAt: null },
+        where: { grantId: { in: grantIds }, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+      await tx.aiAccessToken.updateMany({
+        where: { grantId: { in: grantIds }, revokedAt: null },
         data: { revokedAt: new Date() }
       });
     }
@@ -223,7 +259,9 @@ export async function approveAiGrant(input: GrantApprovalInput) {
         authorization.orgId === user.orgId &&
         authorization.scopes.includes(AI_SCOPE_WRITE)
     );
-  const scopes = [AI_SCOPE_READ, ...(writeAllowed ? [AI_SCOPE_WRITE] : [])];
+  const requested = normalizeRequestedScopes(input.requestedScopes);
+  const accountScopes = [AI_SCOPE_READ, ...(writeAllowed ? [AI_SCOPE_WRITE] : [])];
+  const scopes = requested.filter((scope) => accountScopes.includes(scope));
   const code = randomToken(32);
 
   const result = await withAudit(
@@ -232,6 +270,20 @@ export async function approveAiGrant(input: GrantApprovalInput) {
         where: { userId_clientId: { userId: user.id, clientId: client.id } },
         update: { scopes, revokedAt: null, revokedById: null },
         create: { userId: user.id, clientId: client.id, orgId: user.orgId, scopes }
+      });
+      // A new consent is authoritative. Any older code or token for this
+      // connection must not survive a scope change or a re-consent.
+      await tx.aiAuthorizationCode.updateMany({
+        where: { grantId: grant.id, usedAt: null },
+        data: { usedAt: new Date() }
+      });
+      await tx.aiRefreshToken.updateMany({
+        where: { grantId: grant.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+      await tx.aiAccessToken.updateMany({
+        where: { grantId: grant.id, revokedAt: null },
+        data: { revokedAt: new Date() }
       });
       const authorizationCode = await tx.aiAuthorizationCode.create({
         data: {
@@ -251,7 +303,14 @@ export async function approveAiGrant(input: GrantApprovalInput) {
       action: "ai.oauth.grant",
       entityType: "AiOAuthGrant",
       entityId: grant.id,
-      context: { clientId: client.id, clientName: client.name, scopes, requestedScopes: input.requestedScopes }
+      source: "oauth:authorize",
+      context: {
+        clientId: client.id,
+        clientName: client.name,
+        clientTrusted: isTrustedClient(client.id),
+        scopes,
+        requestedScopes: requested
+      }
     })
   );
 
@@ -264,14 +323,17 @@ export async function approveAiGrant(input: GrantApprovalInput) {
   };
 }
 
-function issueAccessToken(grant: { id: string; userId: string; orgId: string; clientId: string; scopes: string[] }) {
+function issueAccessToken(
+  grant: { id: string; userId: string; orgId: string; clientId: string },
+  scopes: string[]
+) {
   return signAccessToken(
     {
       iss: issuer(),
       aud: mcpResourceUrl(),
       sub: grant.userId,
       org: grant.orgId,
-      scope: grant.scopes.join(" "),
+      scope: scopes.join(" "),
       client_id: grant.clientId,
       gid: grant.id,
       jti: randomToken(16)
@@ -283,14 +345,31 @@ function issueAccessToken(grant: { id: string; userId: string; orgId: string; cl
 
 async function createRefreshToken(
   tx: Prisma.TransactionClient,
-  grantId: string
-): Promise<{ token: string; expiresAt: Date }> {
+  grantId: string,
+  scopes: string[]
+): Promise<{ id: string; token: string; expiresAt: Date }> {
   const token = randomToken(48);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000);
-  await tx.aiRefreshToken.create({
-    data: { grantId, tokenHash: sha256(token), expiresAt }
+  const created = await tx.aiRefreshToken.create({
+    data: { grantId, tokenHash: sha256(token), scopes, expiresAt }
   });
-  return { token, expiresAt };
+  return { id: created.id, token, expiresAt };
+}
+
+async function recordAccessToken(
+  tx: Prisma.TransactionClient,
+  grantId: string,
+  refreshTokenId: string,
+  access: ReturnType<typeof issueAccessToken>
+): Promise<void> {
+  await tx.aiAccessToken.create({
+    data: {
+      jti: access.claims.jti,
+      grantId,
+      refreshTokenId,
+      expiresAt: new Date(access.claims.exp * 1000)
+    }
+  });
 }
 
 const tokenInput = z.object({
@@ -324,6 +403,10 @@ export async function exchangeAuthorizationCode(raw: unknown) {
   }
 
   const grant = record.grant;
+  // The code's stored scopes are the consent. The current grant may only
+  // reduce them; it can never expand an outstanding authorization code.
+  const scopes = effectiveScopes(record.scopes, grant.scopes);
+  const access = issueAccessToken(grant, scopes);
   const issued = await withAudit(
     async (tx) => {
       const claimed = await tx.aiAuthorizationCode.updateMany({
@@ -331,7 +414,8 @@ export async function exchangeAuthorizationCode(raw: unknown) {
         data: { usedAt: new Date() }
       });
       if (claimed.count !== 1) throw new ApiError(400, "The authorization code is invalid or already used.");
-      const refresh = await createRefreshToken(tx, grant.id);
+      const refresh = await createRefreshToken(tx, grant.id, scopes);
+      await recordAccessToken(tx, grant.id, refresh.id, access);
       return refresh;
     },
     () => ({
@@ -339,18 +423,23 @@ export async function exchangeAuthorizationCode(raw: unknown) {
       action: "ai.oauth.token",
       entityType: "AiOAuthGrant",
       entityId: grant.id,
-      source: sourceLabel(grant.client.name),
-      context: { clientId: grant.clientId, scopes: grant.scopes, grantType: "authorization_code" }
+      source: sourceLabel(grant.clientId),
+      context: {
+        clientId: grant.clientId,
+        clientName: grant.client.name,
+        clientTrusted: isTrustedClient(grant.clientId),
+        scopes,
+        grantType: "authorization_code"
+      }
     })
   );
 
-  const access = issueAccessToken(grant);
   return {
     access_token: access.token,
     token_type: "Bearer",
     expires_in: ACCESS_TOKEN_TTL_SECONDS,
     refresh_token: issued.token,
-    scope: grant.scopes.join(" ")
+    scope: scopes.join(" ")
   };
 }
 
@@ -370,16 +459,23 @@ export async function refreshAccessToken(raw: unknown) {
   if (record.grant.clientId !== data.client_id) throw new ApiError(400, "The client does not match the refresh token.");
 
   const grant = record.grant;
+  const scopes = effectiveScopes(record.scopes, grant.scopes);
+  const access = issueAccessToken(grant, scopes);
   const rotated = await withAudit(
     async (tx) => {
-      const next = await createRefreshToken(tx, grant.id);
+      const next = await createRefreshToken(tx, grant.id, scopes);
       const claimed = await tx.aiRefreshToken.updateMany({
         where: { id: record.id, revokedAt: null },
         data: { revokedAt: new Date() }
       });
       if (claimed.count !== 1) throw new ApiError(400, "The refresh token is invalid or has been used.");
-      const created = await tx.aiRefreshToken.findUniqueOrThrow({ where: { tokenHash: sha256(next.token) } });
-      await tx.aiRefreshToken.update({ where: { id: record.id }, data: { rotatedToId: created.id } });
+      await tx.aiRefreshToken.update({ where: { id: record.id }, data: { rotatedToId: next.id } });
+      // A rotated refresh token must not leave its access token usable.
+      await tx.aiAccessToken.updateMany({
+        where: { refreshTokenId: record.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+      await recordAccessToken(tx, grant.id, next.id, access);
       return next;
     },
     () => ({
@@ -387,24 +483,33 @@ export async function refreshAccessToken(raw: unknown) {
       action: "ai.oauth.token.refresh",
       entityType: "AiOAuthGrant",
       entityId: grant.id,
-      source: sourceLabel(grant.client.name),
-      context: { clientId: grant.clientId, scopes: grant.scopes, grantType: "refresh_token" }
+      source: sourceLabel(grant.clientId),
+      context: {
+        clientId: grant.clientId,
+        clientName: grant.client.name,
+        clientTrusted: isTrustedClient(grant.clientId),
+        scopes,
+        grantType: "refresh_token"
+      }
     })
   );
 
-  const access = issueAccessToken(grant);
   return {
     access_token: access.token,
     token_type: "Bearer",
     expires_in: ACCESS_TOKEN_TTL_SECONDS,
     refresh_token: rotated.token,
-    scope: grant.scopes.join(" ")
+    scope: scopes.join(" ")
   };
 }
 
 export async function revokeOAuthGrant(actor: Actor, grantId: string) {
-  const grant = requireFound(await prisma.aiOAuthGrant.findUnique({ where: { id: grantId } }), "AI connection not found.");
-  if (grant.userId !== actor.id && !hasCapability(actor, "user:manage")) {
+  const grant = requireFound(
+    await prisma.aiOAuthGrant.findUnique({ where: { id: grantId }, include: { client: true } }),
+    "AI connection not found."
+  );
+  const sameOrg = Boolean(actor.orgId && grant.orgId === actor.orgId);
+  if (grant.userId !== actor.id && !(hasCapability(actor, "user:manage") && sameOrg)) {
     throw new ApiError(403, "You cannot revoke another account's AI connection.");
   }
   return withAudit(
@@ -413,7 +518,15 @@ export async function revokeOAuthGrant(actor: Actor, grantId: string) {
         where: { id: grant.id },
         data: { revokedAt: new Date(), revokedById: actor.id }
       });
+      await tx.aiAuthorizationCode.updateMany({
+        where: { grantId: grant.id, usedAt: null },
+        data: { usedAt: new Date() }
+      });
       await tx.aiRefreshToken.updateMany({
+        where: { grantId: grant.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+      await tx.aiAccessToken.updateMany({
         where: { grantId: grant.id, revokedAt: null },
         data: { revokedAt: new Date() }
       });
@@ -424,7 +537,12 @@ export async function revokeOAuthGrant(actor: Actor, grantId: string) {
       action: "ai.oauth.revoke",
       entityType: "AiOAuthGrant",
       entityId: grant.id,
-      context: { userId: grant.userId, clientId: grant.clientId }
+      context: {
+        userId: grant.userId,
+        clientId: grant.clientId,
+        clientName: grant.client.name,
+        clientTrusted: isTrustedClient(grant.clientId)
+      }
     })
   );
 }
@@ -441,14 +559,66 @@ export async function revokeRefreshToken(rawToken: string, clientId?: string) {
         where: { id: record.id, revokedAt: null },
         data: { revokedAt: new Date() }
       });
+      // An access token must not survive revocation of the refresh token
+      // that issued it.
+      await tx.aiAccessToken.updateMany({
+        where: { refreshTokenId: record.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
     },
     () => ({
       actorId: record.grant.userId,
       action: "ai.oauth.revoke",
       entityType: "AiOAuthGrant",
       entityId: record.grantId,
-      source: sourceLabel(record.grant.client.name),
-      context: { clientId: record.grant.clientId, scope: "refresh_token" }
+      source: sourceLabel(record.grant.clientId),
+      context: {
+        clientId: record.grant.clientId,
+        clientName: record.grant.client.name,
+        clientTrusted: isTrustedClient(record.grant.clientId),
+        scope: "refresh_token"
+      }
+    })
+  );
+  return { revoked: true };
+}
+
+export async function revokeAccessToken(rawToken: string, clientId?: string) {
+  let claims;
+  try {
+    claims = verifyAccessToken(rawToken, {
+      issuer: issuer(),
+      audience: mcpResourceUrl(),
+      secret: tokenSecret()
+    });
+  } catch (error) {
+    if (error instanceof TokenError) return { revoked: false };
+    throw error;
+  }
+  const record = await prisma.aiAccessToken.findUnique({
+    where: { jti: claims.jti },
+    include: { grant: { include: { client: true } } }
+  });
+  if (!record || (clientId && record.grant.clientId !== clientId)) return { revoked: false };
+  await withAudit(
+    async (tx) => {
+      await tx.aiAccessToken.updateMany({
+        where: { id: record.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+    },
+    () => ({
+      actorId: record.grant.userId,
+      action: "ai.oauth.revoke",
+      entityType: "AiOAuthGrant",
+      entityId: record.grantId,
+      source: sourceLabel(record.grant.clientId),
+      context: {
+        clientId: record.grant.clientId,
+        clientName: record.grant.client.name,
+        clientTrusted: isTrustedClient(record.grant.clientId),
+        scope: "access_token"
+      }
     })
   );
   return { revoked: true };
@@ -499,6 +669,8 @@ export type PendingOperationInput = {
   actor: Actor;
   orgId: string;
   clientId?: string | null;
+  clientName?: string | null;
+  clientTrusted?: boolean;
   grantId?: string | null;
   requestId: string;
   idempotencyKey?: string | null;
@@ -530,11 +702,16 @@ export async function prepareBulkOperation(
     idempotencyKey?: string;
     orgId: string;
     clientId?: string | null;
+    clientName?: string | null;
+    clientTrusted?: boolean;
     grantId?: string | null;
     requestId: string;
   }
 ) {
   if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
+  if (actor.orgId && actor.orgId !== input.orgId) {
+    throw new ApiError(403, "The operation belongs to another organisation.");
+  }
   const parsed = z
     .array(
       z.object({
@@ -718,6 +895,7 @@ export type PendingOperationView = {
   result: unknown;
   kind: string;
   importBatchId: string | null;
+  isOwner?: boolean;
 };
 
 export function describePendingOperation(operation: {
@@ -756,14 +934,20 @@ export function describePendingOperation(operation: {
 
 export async function getPendingOperation(actor: Actor, id: string) {
   const operation = requireFound(await prisma.aiPendingOperation.findUnique({ where: { id } }), "Pending operation not found.");
+  if (actor.orgId && operation.orgId !== actor.orgId) {
+    throw new ApiError(403, "This operation belongs to another organisation.");
+  }
   if (operation.userId !== actor.id && !hasCapability(actor, "audit:read")) {
     throw new ApiError(403, "You cannot view another account's pending operation.");
   }
-  return describePendingOperation(operation);
+  return { ...describePendingOperation(operation), isOwner: operation.userId === actor.id };
 }
 
 export async function confirmPendingOperation(actor: Actor, id: string) {
   const operation = requireFound(await prisma.aiPendingOperation.findUnique({ where: { id } }), "Pending operation not found.");
+  if (actor.orgId && operation.orgId !== actor.orgId) {
+    throw new ApiError(403, "This operation belongs to another organisation.");
+  }
   if (operation.userId !== actor.id) throw new ApiError(403, "Only the authenticated owner can confirm this operation.");
   if (operation.status !== "PENDING") throw new ApiError(409, `This operation is ${operation.status.toLowerCase()}.`);
   if (operation.expiresAt.getTime() <= Date.now()) {
@@ -795,6 +979,9 @@ export async function confirmPendingOperation(actor: Actor, id: string) {
 
 export async function cancelPendingOperation(actor: Actor, id: string) {
   const operation = requireFound(await prisma.aiPendingOperation.findUnique({ where: { id } }), "Pending operation not found.");
+  if (actor.orgId && operation.orgId !== actor.orgId) {
+    throw new ApiError(403, "This operation belongs to another organisation.");
+  }
   if (operation.userId !== actor.id) throw new ApiError(403, "Only the authenticated owner can cancel this operation.");
   if (!["PENDING", "CONFIRMED"].includes(operation.status)) {
     throw new ApiError(409, `This operation is ${operation.status.toLowerCase()}.`);
@@ -821,6 +1008,8 @@ export type CommitInput = {
   actor: Actor;
   orgId: string;
   clientId?: string | null;
+  clientName?: string | null;
+  clientTrusted?: boolean;
   grantId?: string | null;
   requestId: string;
   source: string;
@@ -833,6 +1022,9 @@ export async function commitPendingOperation(id: string, input: CommitInput) {
   if (operation.orgId !== input.orgId) throw new ApiError(403, "This operation belongs to another organisation.");
   if (operation.clientId && input.clientId && operation.clientId !== input.clientId) {
     throw new ApiError(403, "This operation was prepared for a different AI client.");
+  }
+  if (operation.grantId && input.grantId && operation.grantId !== input.grantId) {
+    throw new ApiError(403, "This operation was prepared for a different AI connection.");
   }
   if (operation.status === "COMMITTED") {
     return { replayed: true, ...describePendingOperation(operation) };
@@ -973,11 +1165,15 @@ export async function commitPendingOperation(id: string, input: CommitInput) {
 
 export async function operationStatus(actor: Actor, id: string) {
   const operation = requireFound(await prisma.aiPendingOperation.findUnique({ where: { id } }), "Pending operation not found.");
+  if (actor.orgId && operation.orgId !== actor.orgId) {
+    throw new ApiError(403, "This operation belongs to another organisation.");
+  }
   if (operation.userId !== actor.id && !hasCapability(actor, "audit:read")) {
     throw new ApiError(403, "You cannot view another account's operation.");
   }
   const audit = await prisma.auditEvent.findMany({
     where: {
+      orgId: operation.orgId,
       OR: [
         { entityType: "AiPendingOperation", entityId: id },
         { requestId: operation.requestId },

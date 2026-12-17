@@ -1,5 +1,5 @@
 import { ApiError } from "@/lib/errors";
-import { json, route } from "@/lib/http";
+import { json, readBodyWithLimit, route } from "@/lib/http";
 import { requireActor } from "@/lib/session";
 import { assertAiWrite, resolveAiPrincipal } from "@/lib/ai/auth";
 import { maxImportBytes, sourceLabel } from "@/lib/ai/config";
@@ -7,22 +7,29 @@ import { stageImportBatch } from "@/lib/services/imports";
 
 export const dynamic = "force-dynamic";
 
+const MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024;
+
 export const POST = route(async (request) => {
   const bearer = request.headers.get("authorization");
   let actor;
   let orgId: string | undefined;
   let source = "web";
+  let client: { id: string; name: string; trusted: boolean } | null = null;
   if (bearer) {
     const principal = await resolveAiPrincipal(request);
     await assertAiWrite(principal);
     actor = principal.actor;
     orgId = principal.orgId;
-    source = sourceLabel(principal.client.name);
+    source = sourceLabel(principal.client.id);
+    client = principal.client;
   } else {
     actor = await requireActor();
   }
 
-  const form = await request.formData();
+  const body = await readBodyWithLimit(request, maxImportBytes() + MULTIPART_OVERHEAD_BYTES);
+  const form = await new Response(new Uint8Array(body), {
+    headers: { "content-type": request.headers.get("content-type") ?? "" }
+  }).formData();
   const file = form.get("file");
   if (!(file instanceof File)) throw new ApiError(400, "Attach an .xlsx workbook.");
   if (!/\.xlsx$/i.test(file.name)) throw new ApiError(400, "Only .xlsx workbooks are accepted.");
@@ -48,7 +55,8 @@ export const POST = route(async (request) => {
       divisionId: typeof divisionId === "string" && divisionId ? divisionId : undefined
     },
     orgId,
-    source
+    source,
+    client
   );
 
   return json(

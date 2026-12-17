@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
 import { parseDate } from "../http";
@@ -58,6 +58,7 @@ export const transactionInput = z.object({
 export async function createTransaction(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
   const data = transactionInput.parse(input);
+  const orgId = await actorOrgId(actor);
   assertPositive(data.amount, "Amount");
   const occurredAt = parseDate(data.occurredAt, "occurredAt");
   if (occurredAt.getFullYear() < 2000 || occurredAt.getFullYear() > 2100) {
@@ -71,9 +72,15 @@ export async function createTransaction(actor: Actor, input: unknown) {
     const category = requireFound(await prisma.financialCategory.findUnique({ where: { id: data.categoryId } }), "Category not found.");
     if (category.type !== data.type) throw new ApiError(400, "The category does not match the transaction type.");
   }
-  if (data.orderId) requireFound(await prisma.order.findUnique({ where: { id: data.orderId } }), "Order not found.");
-  if (data.customerId) requireFound(await prisma.customer.findUnique({ where: { id: data.customerId } }), "Customer not found.");
-  if (data.supplierId) requireFound(await prisma.supplier.findUnique({ where: { id: data.supplierId } }), "Supplier not found.");
+  if (data.orderId) {
+    requireFound(await prisma.order.findFirst({ where: { id: data.orderId, division: { orgId } } }), "Order not found.");
+  }
+  if (data.customerId) {
+    requireFound(await prisma.customer.findFirst({ where: { id: data.customerId, orgId } }), "Customer not found.");
+  }
+  if (data.supplierId) {
+    requireFound(await prisma.supplier.findFirst({ where: { id: data.supplierId, orgId } }), "Supplier not found.");
+  }
 
   const evidenceIds = [...new Set(data.evidenceMediaIds ?? [])];
   if (evidenceIds.length > 0) {

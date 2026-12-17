@@ -21,7 +21,7 @@ export const POST = route(async (request) => {
     entry.count += 1;
   }
 
-  const client = await registerAiClient(await readJson(request));
+  const client = await registerAiClient(await readJson(request, 64 * 1024));
   return json(
     {
       client_id: client.client_id,

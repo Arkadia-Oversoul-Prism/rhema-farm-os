@@ -1,6 +1,6 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { assertDivisionAccess, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, visibleDivisionIds } from "../access";
 import type { Actor, Capability } from "../permissions";
 import * as animals from "../services/animals";
 import * as aquaculture from "../services/aquaculture";
@@ -55,7 +55,11 @@ async function getDailyReport(actor: Actor, id: string) {
 }
 
 async function getIngredient(actor: Actor, id: string) {
-  const ingredient = requireFound(await prisma.ingredient.findUnique({ where: { id }, include: { supplier: true } }), "Ingredient not found.");
+  const orgId = await actorOrgId(actor);
+  const ingredient = requireFound(
+    await prisma.ingredient.findFirst({ where: { id, orgId }, include: { supplier: true } }),
+    "Ingredient not found."
+  );
   if (actor.role !== "ADMIN" && actor.role !== "EXECUTIVE") {
     const access = await prisma.stockMovement.findFirst({
       where: { ingredientId: id, divisionId: { in: (await visibleDivisionIds(actor)) ?? [] } },
@@ -70,7 +74,10 @@ async function getIngredient(actor: Actor, id: string) {
 }
 
 async function getCustomer(actor: Actor, id: string) {
-  return requireFound(await prisma.customer.findUnique({ where: { id } }), "Customer not found.");
+  return requireFound(
+    await prisma.customer.findFirst({ where: { id, orgId: await actorOrgId(actor) } }),
+    "Customer not found."
+  );
 }
 
 async function getProduct(actor: Actor, id: string) {
@@ -80,7 +87,10 @@ async function getProduct(actor: Actor, id: string) {
 }
 
 async function getSupplier(actor: Actor, id: string) {
-  return requireFound(await prisma.supplier.findUnique({ where: { id } }), "Supplier not found.");
+  return requireFound(
+    await prisma.supplier.findFirst({ where: { id, orgId: await actorOrgId(actor) } }),
+    "Supplier not found."
+  );
 }
 
 async function getAquaUnit(actor: Actor, id: string) {
@@ -160,7 +170,10 @@ async function getFinanceTransaction(actor: Actor, id: string) {
 
 async function getRecipe(actor: Actor, id: string) {
   return requireFound(
-    await prisma.recipe.findUnique({ where: { id }, include: { items: { include: { ingredient: true } } } }),
+    await prisma.recipe.findFirst({
+      where: { id, orgId: await actorOrgId(actor) },
+      include: { items: { include: { ingredient: true } } }
+    }),
     "Recipe not found."
   );
 }
@@ -204,6 +217,7 @@ async function listAudit(actor: Actor, filter: Record<string, unknown>) {
   const source = filterValue(filter, "source");
   return prisma.auditEvent.findMany({
     where: {
+      orgId: await actorOrgId(actor),
       ...(entityType ? { entityType } : {}),
       ...(entityId ? { entityId } : {}),
       ...(requestId ? { requestId } : {}),

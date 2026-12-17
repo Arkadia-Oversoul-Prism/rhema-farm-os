@@ -10,6 +10,14 @@ export function hasOrgWideAccess(actor: Actor): boolean {
   return actor.role === "ADMIN" || actor.role === "EXECUTIVE";
 }
 
+/** Real sessions and AI principals carry orgId; this fallback keeps narrow fixtures honest. */
+export async function actorOrgId(actor: Actor): Promise<string> {
+  if (actor.orgId) return actor.orgId;
+  const user = await prisma.user.findUnique({ where: { id: actor.id }, select: { orgId: true } });
+  if (!user) throw new ApiError(404, "Account not found.");
+  return user.orgId;
+}
+
 export async function assertDivisionAccess(
   actor: Actor,
   divisionId: string,

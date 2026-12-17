@@ -1,4 +1,5 @@
 import { ApiError } from "../errors";
+import { readBodyWithLimit } from "../http";
 import { AiAuthError, resolveAiPrincipal } from "./auth";
 import { protectedResourceMetadataUrl } from "./config";
 import { randomToken } from "./tokens";
@@ -63,9 +64,14 @@ export async function handleMcp(request: Request): Promise<Response> {
     throw error;
   }
 
-  const text = await request.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_BODY_BYTES) {
-    return rpcError(null, -32600, "The request body is too large.", 413);
+  let text: string;
+  try {
+    text = (await readBodyWithLimit(request, MAX_BODY_BYTES)).toString("utf8");
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 413) {
+      return rpcError(null, -32600, "The request body is too large.", 413);
+    }
+    throw error;
   }
   let body: JsonRpcRequest;
   try {

@@ -12,7 +12,8 @@ const TX_WRITE = /tx\.\w+\.(?:create|createMany|update|updateMany|upsert|delete|
 const CALLER_AUDITED = new Map([
   ["fulfilWithinTransaction", "called only from audited fulfilOrder and recordDelivery"],
   ["resolveBreed", "runs inside the audited animal create/update transaction"],
-  ["createRefreshToken", "runs inside the audited token exchange/refresh transaction"]
+  ["createRefreshToken", "runs inside the audited token exchange/refresh transaction"],
+  ["recordAccessToken", "runs inside the audited token exchange/refresh transaction"]
 ]);
 
 // Every audit action the service layer is expected to emit. Adding a material

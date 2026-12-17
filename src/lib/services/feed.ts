@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, sumByKind, withSerializable } from "./common";
 import { parseDate } from "../http";
@@ -60,8 +60,9 @@ export const supplierInput = z.object({
 export async function createSupplier(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record suppliers.");
   const data = supplierInput.parse(input);
+  const orgId = await actorOrgId(actor);
   return withAudit(
-    (tx) => tx.supplier.create({ data }),
+    (tx) => tx.supplier.create({ data: { ...data, orgId } }),
     (supplier) => ({
       actorId: actor.id,
       action: "supplier.create",
@@ -75,7 +76,7 @@ export async function createSupplier(actor: Actor, input: unknown) {
 export async function listSuppliers(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view suppliers.");
   // Suppliers are organisation-wide master data, not division inventory.
-  return prisma.supplier.findMany({ orderBy: { name: "asc" } });
+  return prisma.supplier.findMany({ where: { orgId: await actorOrgId(actor) }, orderBy: { name: "asc" } });
 }
 
 export const ingredientInput = z.object({
@@ -89,11 +90,15 @@ export const ingredientInput = z.object({
 export async function createIngredient(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record ingredients.");
   const data = ingredientInput.parse(input);
-  if (data.supplierId) requireFound(await prisma.supplier.findUnique({ where: { id: data.supplierId } }), "Supplier not found.");
+  const orgId = await actorOrgId(actor);
+  if (data.supplierId) {
+    requireFound(await prisma.supplier.findFirst({ where: { id: data.supplierId, orgId } }), "Supplier not found.");
+  }
   return withAudit(
     (tx) =>
       tx.ingredient.create({
         data: {
+          orgId,
           name: data.name,
           unit: data.unit ?? "kg",
           reorderLevel: data.reorderLevel,
@@ -114,10 +119,12 @@ export async function createIngredient(actor: Actor, input: unknown) {
 export async function listIngredients(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view ingredients.");
   const visibility = await movementVisibility(actor);
+  const orgId = await actorOrgId(actor);
   const ingredients = await prisma.ingredient.findMany({
-    where: visibility
-      ? { OR: [{ movements: { none: {} } }, { movements: { some: visibility } }] }
-      : {},
+    where: {
+      orgId,
+      ...(visibility ? { OR: [{ movements: { none: {} } }, { movements: { some: visibility } }] } : {})
+    },
     orderBy: { name: "asc" },
     include: { supplier: true }
   });
@@ -145,7 +152,11 @@ export const stockInput = z.object({
 export async function recordIngredientStock(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to change ingredient stock.");
   const data = stockInput.parse(input);
-  const ingredient = requireFound(await prisma.ingredient.findUnique({ where: { id: data.ingredientId } }), "Ingredient not found.");
+  const orgId = await actorOrgId(actor);
+  const ingredient = requireFound(
+    await prisma.ingredient.findFirst({ where: { id: data.ingredientId, orgId } }),
+    "Ingredient not found."
+  );
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
   if (data.kind === "ADJUSTMENT" && !data.notes) {
     throw new ApiError(400, "Explain the reason for a stock adjustment.");
@@ -201,15 +212,20 @@ export const recipeInput = z.object({
 export async function createRecipe(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "recipe:write")) throw new ApiError(403, "Recipe access is restricted.");
   const data = recipeInput.parse(input);
-  const existing = await prisma.recipe.findFirst({ where: { name: data.name }, orderBy: { version: "desc" } });
+  const orgId = await actorOrgId(actor);
+  const existing = await prisma.recipe.findFirst({
+    where: { orgId, name: data.name },
+    orderBy: { version: "desc" }
+  });
   const ingredientIds = data.items.map((item) => item.ingredientId);
-  const found = await prisma.ingredient.count({ where: { id: { in: ingredientIds } } });
+  const found = await prisma.ingredient.count({ where: { id: { in: ingredientIds }, orgId } });
   if (found !== new Set(ingredientIds).size) throw new ApiError(400, "One or more ingredients do not exist.");
 
   return withAudit(
     (tx) =>
       tx.recipe.create({
         data: {
+          orgId,
           name: data.name,
           version: (existing?.version ?? 0) + 1,
           species: data.species,
@@ -238,6 +254,7 @@ export async function createRecipe(actor: Actor, input: unknown) {
 export async function listRecipes(actor: Actor) {
   if (!hasCapability(actor, "recipe:read")) throw new ApiError(403, "Recipe access is restricted.");
   return prisma.recipe.findMany({
+    where: { orgId: await actorOrgId(actor) },
     orderBy: [{ name: "asc" }, { version: "desc" }],
     include: { items: { include: { ingredient: { select: { id: true, name: true, unit: true } } } } }
   });
@@ -262,6 +279,7 @@ export const batchInput = z.object({
 export async function createBatch(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record production batches.");
   const data = batchInput.parse(input);
+  const orgId = await actorOrgId(actor);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
 
   let lines = data.items ?? [];
@@ -269,7 +287,10 @@ export async function createBatch(actor: Actor, input: unknown) {
     if (!hasCapability(actor, "recipe:read")) {
       throw new ApiError(403, "Recipe access is restricted.");
     }
-    const recipe = requireFound(await prisma.recipe.findUnique({ where: { id: data.recipeId }, include: { items: true } }), "Recipe not found.");
+    const recipe = requireFound(
+      await prisma.recipe.findFirst({ where: { id: data.recipeId, orgId }, include: { items: true } }),
+      "Recipe not found."
+    );
     lines = recipe.items.map((item) => ({ ingredientId: item.ingredientId, quantity: item.quantity.toNumber(), unit: item.unit }));
   }
   if (lines.length === 0) throw new ApiError(400, "Record the ingredients consumed by this batch.");
@@ -288,7 +309,10 @@ export async function createBatch(actor: Actor, input: unknown) {
     });
 
     for (const line of lines) {
-      const ingredient = requireFound(await tx.ingredient.findUnique({ where: { id: line.ingredientId } }), "Ingredient not found.");
+      const ingredient = requireFound(
+        await tx.ingredient.findFirst({ where: { id: line.ingredientId, orgId } }),
+        "Ingredient not found."
+      );
       const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
       if (balance < line.quantity) {
         throw new ApiError(400, `Not enough ${ingredient.name} in stock (${balance} ${ingredient.unit} available).`);

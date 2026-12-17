@@ -8,7 +8,8 @@ import {
   cancelPendingOperation,
   confirmPendingOperation,
   grantAiAuthorization,
-  revokeAiAuthorization
+  revokeAiAuthorization,
+  revokeOAuthGrant
 } from "@/lib/services/ai";
 
 function message(error: unknown): string {
@@ -39,6 +40,18 @@ export async function cancelAiOperationAction(formData: FormData): Promise<never
   }
   revalidatePath(path);
   redirect(`${path}?ok=cancelled`);
+}
+
+export async function revokeAiConnectionAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const grantId = String(formData.get("grantId") ?? "");
+  try {
+    await revokeOAuthGrant(actor, grantId);
+  } catch (error) {
+    redirect(`/admin/ai?error=${encodeURIComponent(message(error))}`);
+  }
+  revalidatePath("/admin/ai");
+  redirect("/admin/ai?ok=connection-revoked");
 }
 
 export async function grantAiAccessAction(formData: FormData): Promise<never> {

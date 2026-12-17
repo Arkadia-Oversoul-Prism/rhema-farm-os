@@ -308,7 +308,7 @@ test("audit: every AI write is attributed to the human with source, request and 
     where: { action: "animal.create", entityType: "Animal", entityId: animal.id }
   });
   assert.equal(createAudit.actorId, prestigeId);
-  assert.equal(createAudit.source, "ai:claude");
+  assert.equal(createAudit.source, `ai:client:${clients.claude.client_id}`);
   assert.ok(createAudit.requestId);
   assert.equal(createAudit.context.orgId, orgId);
   assert.equal(createAudit.context.aiClientName, "Claude");
@@ -325,7 +325,7 @@ test("audit: every AI write is attributed to the human with source, request and 
     where: { action: "ai.write.update", entityType: "Animal", entityId: animal.id }
   });
   assert.equal(updateAudit.actorId, prestigeId);
-  assert.equal(updateAudit.source, "ai:chatgpt");
+  assert.equal(updateAudit.source, `ai:client:${clients.chatgpt.client_id}`);
   assert.equal(updateAudit.context.before.name, null);
   assert.equal(updateAudit.context.after.name, "Created through Claude");
 });
@@ -461,6 +461,75 @@ test("cross-organisation access is denied even with a valid AI token", async () 
   );
   const all = expectToolOk(await call(otherToken.accessToken, "rhema_list_records", { entity: "animal" }));
   assert.deepEqual(all, []);
+
+  const localSupplier = await db.supplier.create({ data: { orgId, name: "Local Only Supplier" } });
+  const localIngredient = await db.ingredient.create({ data: { orgId, name: "Local Only Ingredient" } });
+  const localCustomer = await db.customer.create({ data: { orgId, name: "Local Only Customer" } });
+  const localRecipe = await db.recipe.create({
+      data: { orgId, name: "Local Only Recipe", version: 1, createdById: prestigeId }
+    });
+  const otherSupplier = await db.supplier.create({ data: { orgId: otherOrg.id, name: "Other Only Supplier" } });
+  const otherIngredient = await db.ingredient.create({ data: { orgId: otherOrg.id, name: "Other Only Ingredient" } });
+  const otherCustomer = await db.customer.create({ data: { orgId: otherOrg.id, name: "Other Only Customer" } });
+  const otherRecipe = await db.recipe.create({
+      data: { orgId: otherOrg.id, name: "Other Only Recipe", version: 1, createdById: otherUser.id }
+    });
+  await db.auditEvent.create({
+    data: { orgId: otherOrg.id, actorId: otherUser.id, action: "test.other", entityType: "Test", entityId: "other" }
+  });
+
+  const suppliers = expectToolOk(await call(otherToken.accessToken, "rhema_list_records", { entity: "supplier" }));
+  assert.ok(suppliers.some((row) => row.id === otherSupplier.id));
+  assert.ok(!suppliers.some((row) => row.id === localSupplier.id), "suppliers must not leak across organisations");
+  const ingredients = expectToolOk(await call(otherToken.accessToken, "rhema_list_records", { entity: "ingredient" }));
+  assert.ok(ingredients.some((row) => row.id === otherIngredient.id));
+  assert.ok(!ingredients.some((row) => row.id === localIngredient.id), "ingredients must not leak across organisations");
+  const customers = expectToolOk(await call(otherToken.accessToken, "rhema_list_records", { entity: "customer" }));
+  assert.ok(customers.some((row) => row.id === otherCustomer.id));
+  assert.ok(!customers.some((row) => row.id === localCustomer.id), "customers must not leak across organisations");
+
+  for (const [entityName, localId, otherId] of [
+    ["supplier", localSupplier.id, otherSupplier.id],
+    ["ingredient", localIngredient.id, otherIngredient.id],
+    ["customer", localCustomer.id, otherCustomer.id]
+  ]) {
+    const otherRead = expectToolOk(await call(otherToken.accessToken, "rhema_get_record", { entity: entityName, id: otherId }));
+    assert.equal(otherRead.id, otherId, `${entityName} must be readable inside its own organisation`);
+    expectToolError(
+      await call(otherToken.accessToken, "rhema_get_record", { entity: entityName, id: localId }),
+      /not found|another organisation|access/i
+    );
+  }
+
+  const otherAdminUser = await db.user.create({
+    data: {
+      orgId: otherOrg.id,
+      name: "Other Admin",
+      email: "other-admin@test.local",
+      passwordHash: await hash("other-admin-password-123"),
+      role: "ADMIN"
+    }
+  });
+  await db.aiAuthorization.create({
+    data: { userId: otherAdminUser.id, orgId: otherOrg.id, scopes: [READ, WRITE], grantedById: prestigeId }
+  });
+  const otherAdminCookie = createCookieClient(BASE);
+  await otherAdminCookie.signIn("other-admin@test.local", "other-admin-password-123");
+  const otherAdminToken = await authorize(otherAdminCookie, clients.other.client_id);
+  const otherRecipeRead = expectToolOk(
+    await call(otherAdminToken.accessToken, "rhema_get_record", { entity: "recipe", id: otherRecipe.id })
+  );
+  assert.equal(otherRecipeRead.id, otherRecipe.id);
+  expectToolError(
+    await call(otherAdminToken.accessToken, "rhema_get_record", { entity: "recipe", id: localRecipe.id }),
+    /not found|another organisation|access/i
+  );
+  const recipes = expectToolOk(await call(otherAdminToken.accessToken, "rhema_list_records", { entity: "recipe" }));
+  assert.ok(recipes.some((row) => row.id === otherRecipe.id));
+  assert.ok(!recipes.some((row) => row.id === localRecipe.id), "recipes must not leak across organisations");
+  const audits = expectToolOk(await call(otherAdminToken.accessToken, "rhema_list_records", { entity: "audit_event" }));
+  assert.ok(audits.every((event) => event.orgId === otherOrg.id), "audit reads must be organisation scoped");
+  assert.ok(!audits.some((event) => event.action === "animal.create" && event.orgId === orgId));
 });
 
 test("bulk operations require a human confirmation, cannot be transferred and are one-time", async () => {
@@ -739,6 +808,99 @@ test("inactive users and revoked grants are denied", async () => {
   });
   assert.equal(revokedWrite.status, 401);
   assert.equal(await db.animal.count({ where: { tag: "REVOKED-1" } }), 0);
+});
+
+test("OAuth consent is explicit, scoped and re-consent revokes older tokens", async () => {
+  const client = await registerClient("Consent Test");
+  const readOnly = await authorize(admin, client.client_id, READ);
+  assert.deepEqual(readOnly.scopes, [READ], "a read-only request must not silently gain ai:data:write");
+
+  expectToolError(
+    await call(readOnly.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "CONSENT-RO-1" }
+    }),
+    /ai:data:write|write|forbidden/i
+  );
+
+  const write = await authorize(admin, client.client_id, `${READ} ${WRITE}`);
+  assert.deepEqual(write.scopes, [READ, WRITE]);
+  expectToolOk(
+    await call(write.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "CONSENT-RW-1" }
+    })
+  );
+
+  const readOnlyAgain = await authorize(admin, client.client_id, READ);
+  const oldToken = await mcp(write.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(oldToken.status, 401, "re-consent must invalidate tokens issued under the old scope");
+  expectToolError(
+    await call(readOnlyAgain.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "CONSENT-RO-2" }
+    }),
+    /ai:data:write|write|forbidden/i
+  );
+
+  const praiseReadOnly = await authorize(manager, client.client_id, READ);
+  assert.deepEqual(praiseReadOnly.scopes, [READ]);
+  expectToolError(
+    await call(praiseReadOnly.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "CONSENT-PRAISE-RO" }
+    }),
+    /ai:data:write|write|forbidden/i
+  );
+});
+
+test("token and connection revocation invalidate existing access", async () => {
+  const client = await registerClient("Revocation Test");
+  const token = await authorize(admin, client.client_id, `${READ} ${WRITE}`);
+  const revoke = await fetch(`${BASE}/api/oauth/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: token.accessToken, token_type_hint: "access_token", client_id: client.client_id })
+  });
+  assert.equal(revoke.status, 200);
+  const claims = JSON.parse(Buffer.from(token.accessToken.split(".")[1], "base64url").toString("utf8"));
+  const stored = await db.aiAccessToken.findUnique({ where: { jti: claims.jti } });
+  assert.ok(stored, "the issued access token must be tracked server-side");
+  assert.ok(stored.revokedAt, "the revoke endpoint must mark the access token revoked");
+  const revoked = await mcp(token.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(revoked.status, 401, "a revoked access token must not be accepted");
+
+  const operator = await admin.json("POST", "/api/users", {
+    name: "Connection Revoke",
+    email: "connection-revoke@test.local",
+    password: "connection-revoke-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id]
+  });
+  assert.equal(operator.status, 201);
+  await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: operator.data.id,
+    scopes: [READ, WRITE]
+  });
+  const cookie = createCookieClient(BASE);
+  await cookie.signIn("connection-revoke@test.local", "connection-revoke-password-123");
+  const operatorToken = await authorize(cookie, clients.other.client_id);
+  const grant = await db.aiOAuthGrant.findFirstOrThrow({
+    where: { userId: operator.data.id, clientId: clients.other.client_id }
+  });
+  const connectionRevoke = await admin.json("DELETE", `/api/admin/ai-connections/${grant.id}`);
+  assert.equal(connectionRevoke.status, 200, JSON.stringify(connectionRevoke.data));
+  const denied = await mcp(operatorToken.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(denied.status, 401, "revoking one connection must invalidate its access token");
+});
+
+test("oversized MCP requests are rejected before JSON parsing", async () => {
+  const response = await fetch(`${BASE}/api/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}`, "content-type": "application/json" },
+    body: "{" + "x".repeat(2 * 1024 * 1024 + 1024) + "}"
+  });
+  assert.equal(response.status, 413);
 });
 
 test("regression: existing roles, normal workflows and read-only Daddy behaviour are preserved", async () => {

@@ -16,7 +16,7 @@ function metadata() {
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    service_documentation: `${base}/docs/ai-connections.md`
+    service_documentation: `${base}/docs/ai-connections`
   };
 }
 
@@ -28,7 +28,7 @@ function protectedResource() {
     scopes_supported: [...AI_SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "Rhema Farm OS governed data access",
-    resource_documentation: `${base}/docs/ai-connections.md`
+    resource_documentation: `${base}/docs/ai-connections`
   };
 }
 

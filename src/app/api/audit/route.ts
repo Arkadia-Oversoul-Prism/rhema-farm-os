@@ -12,7 +12,7 @@ export const GET = route(async (request) => {
   const limit = Math.min(Number(params.get("limit") ?? 100) || 100, 500);
   return json(
     await prisma.auditEvent.findMany({
-      where: { ...(entityType ? { entityType } : {}) },
+      where: { ...(actor.orgId ? { orgId: actor.orgId } : {}), ...(entityType ? { entityType } : {}) },
       orderBy: { createdAt: "desc" },
       take: limit,
       include: { actor: { select: { id: true, name: true } } }

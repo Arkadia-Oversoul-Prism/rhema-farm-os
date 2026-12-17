@@ -87,7 +87,7 @@ before(async () => {
     orgId: org.id
   };
 
-  const ingredient = await prisma.ingredient.create({ data: { name: "Atomic maize", unit: "kg" } });
+  const ingredient = await prisma.ingredient.create({ data: { orgId: org.id, name: "Atomic maize", unit: "kg" } });
   ingredientId = ingredient.id;
   await prisma.stockMovement.create({
     data: {
@@ -100,7 +100,7 @@ before(async () => {
     }
   });
 
-  const customer = await prisma.customer.create({ data: { name: "Atomic Buyer", createdById: managerUser.id } });
+  const customer = await prisma.customer.create({ data: { orgId: org.id, name: "Atomic Buyer", createdById: managerUser.id } });
   customerId = customer.id;
 
   const animal = await prisma.animal.create({

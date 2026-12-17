@@ -16,7 +16,7 @@ export const POST = route(async (request) => {
     throw new ApiError(403, "Cross-origin consent requests are not accepted.");
   }
   const actor = await requireActor();
-  const body = (await readJson(request)) as Record<string, unknown>;
+  const body = (await readJson(request, 64 * 1024)) as Record<string, unknown>;
   const clientId = String(body.client_id ?? "");
   const redirectUri = String(body.redirect_uri ?? "");
   const codeChallenge = String(body.code_challenge ?? "");

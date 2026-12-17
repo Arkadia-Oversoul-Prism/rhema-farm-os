@@ -6,6 +6,7 @@ import { currentTransaction, withTransaction, type TransactionClient } from "./t
 type Db = PrismaClient | TransactionClient;
 
 export type AuditInput = {
+  orgId?: string | null;
   actorId?: string | null;
   action: string;
   entityType: string;
@@ -97,8 +98,14 @@ export async function withAudit<T>(
 export async function recordAudit(input: AuditInput, db?: Db): Promise<void> {
   const context = contextStorage.getStore();
   const target = db ?? currentTransaction() ?? prisma;
+  let orgId = input.orgId ?? context?.orgId ?? null;
+  if (!orgId && input.actorId) {
+    const actor = await target.user.findUnique({ where: { id: input.actorId }, select: { orgId: true } });
+    orgId = actor?.orgId ?? null;
+  }
   await target.auditEvent.create({
     data: {
+      orgId,
       actorId: input.actorId ?? null,
       action: input.action,
       entityType: input.entityType,

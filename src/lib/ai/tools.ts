@@ -248,6 +248,8 @@ export const TOOLS: ToolDefinition[] = [
         idempotencyKey: typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
         orgId: principal.orgId,
         clientId: principal.client.id,
+        clientName: principal.client.name,
+        clientTrusted: principal.client.trusted,
         grantId: principal.grantId,
         requestId
       });
@@ -280,7 +282,9 @@ export const TOOLS: ToolDefinition[] = [
         clientId: context.principal.client.id,
         grantId: context.principal.grantId,
         requestId: context.requestId,
-        source: sourceLabel(context.principal.client.name),
+        source: sourceLabel(context.principal.client.id),
+        clientName: context.principal.client.name,
+        clientTrusted: context.principal.client.trusted,
         previewHash: typeof args.previewHash === "string" ? args.previewHash : undefined
       });
     }
@@ -353,9 +357,11 @@ export const TOOLS: ToolDefinition[] = [
         {
           orgId: context.principal.orgId,
           clientId: context.principal.client.id,
+          clientName: context.principal.client.name,
+          clientTrusted: context.principal.client.trusted,
           grantId: context.principal.grantId,
           requestId: context.requestId,
-          source: sourceLabel(context.principal.client.name)
+          source: sourceLabel(context.principal.client.id)
         }
       );
     }
@@ -376,7 +382,7 @@ async function singleWrite(
   values: Record<string, unknown>
 ) {
   const definition = writeCapabilityFor(entityName);
-  const source = sourceLabel(context.principal.client.name);
+  const source = sourceLabel(context.principal.client.id);
   if (action === "update" && !id) throw new ApiError(400, "id is required.");
 
   return withTransaction(

@@ -30,7 +30,12 @@ export default async function RecordsPage({
     listDailyReports(actor, { limit: 40 })
   ]);
   const audit = canReviewReports
-    ? await prisma.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: 30, include: { actor: { select: { name: true } } } })
+    ? await prisma.auditEvent.findMany({
+        where: actor.orgId ? { orgId: actor.orgId } : {},
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        include: { actor: { select: { name: true } } }
+      })
     : [];
 
   return (

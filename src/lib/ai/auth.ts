@@ -1,6 +1,6 @@
 import { prisma } from "../db";
 import { isReadOnly, type Actor } from "../permissions";
-import { AI_SCOPE_READ, AI_SCOPE_WRITE, issuer, mcpResourceUrl, tokenSecret } from "./config";
+import { AI_SCOPE_READ, AI_SCOPE_WRITE, isTrustedClient, issuer, mcpResourceUrl, tokenSecret } from "./config";
 import { TokenError, verifyAccessToken } from "./tokens";
 
 export class AiAuthError extends Error {
@@ -18,7 +18,7 @@ export class AiAuthError extends Error {
 export type AiPrincipal = {
   actor: Actor;
   orgId: string;
-  client: { id: string; name: string };
+  client: { id: string; name: string; trusted: boolean };
   grantId: string;
   scopes: string[];
   grantScopes: string[];
@@ -47,6 +47,16 @@ export async function resolveAiPrincipal(request: Request): Promise<AiPrincipal>
   } catch (error) {
     if (error instanceof TokenError) throw new AiAuthError(error.code, error.message);
     throw error;
+  }
+
+  const accessToken = await prisma.aiAccessToken.findUnique({ where: { jti: claims.jti } });
+  if (
+    !accessToken ||
+    accessToken.grantId !== claims.gid ||
+    accessToken.revokedAt ||
+    accessToken.expiresAt.getTime() <= Date.now()
+  ) {
+    throw new AiAuthError("invalid_token", "The access token has been revoked or is no longer valid.");
   }
 
   const grant = await prisma.aiOAuthGrant.findUnique({
@@ -81,7 +91,7 @@ export async function resolveAiPrincipal(request: Request): Promise<AiPrincipal>
       orgId: grant.user.orgId
     },
     orgId: grant.orgId,
-    client: { id: grant.client.id, name: grant.client.name },
+    client: { id: grant.client.id, name: grant.client.name, trusted: isTrustedClient(grant.client.id) },
     grantId: grant.id,
     scopes: tokenScopes,
     grantScopes: grant.scopes,

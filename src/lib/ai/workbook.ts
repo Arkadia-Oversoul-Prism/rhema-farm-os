@@ -1,5 +1,6 @@
 import { ApiError } from "../errors";
-import { maxImportRows } from "./config";
+import { maxImportColumns, maxImportRows } from "./config";
+import { assertWorkbookZipLimits } from "./zip";
 import type { ImportField, ImportSpec } from "./import-specs";
 
 export type SheetRow = { rowNumber: number; raw: Record<string, unknown> };
@@ -58,6 +59,7 @@ function isEmpty(value: unknown): boolean {
 }
 
 async function loadWorkbook(buffer: Buffer) {
+  assertWorkbookZipLimits(buffer);
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
   try {
@@ -74,6 +76,9 @@ async function loadWorkbook(buffer: Buffer) {
 function headerNames(sheet: SheetLike): string[] {
   const row = sheet.getRow(1);
   const count = Math.max(sheet.columnCount ?? 0, row?.cellCount ?? 0);
+  if (count > maxImportColumns()) {
+    throw new ApiError(413, `The sheet has more than ${maxImportColumns()} columns.`);
+  }
   const headers: string[] = [];
   const seen = new Set<string>();
   for (let column = 1; column <= count; column += 1) {
@@ -102,6 +107,10 @@ function readSheet(sheet: SheetLike, limit: number): SheetData {
   const rows: SheetRow[] = [];
   let truncated = false;
   const lastRow = sheet.actualRowCount ?? sheet.rowCount;
+  const maxRows = maxImportRows() + 1;
+  if (lastRow > maxRows) {
+    throw new ApiError(413, `The sheet has more than ${maxImportRows()} data rows. Split the file into smaller imports.`);
+  }
   for (let rowNumber = 2; rowNumber <= lastRow; rowNumber += 1) {
     const row = sheet.getRow(rowNumber);
     const raw: Record<string, unknown> = Object.create(null);

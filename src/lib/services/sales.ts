@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, toNumber, withSerializable } from "./common";
 import { finishedGoodBalance } from "./feed";
@@ -23,8 +23,9 @@ export const customerInput = z.object({
 export async function createCustomer(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record customers.");
   const data = customerInput.parse(input);
+  const orgId = await actorOrgId(actor);
   return withAudit(
-    (tx) => tx.customer.create({ data: { ...data, createdById: actor.id } }),
+    (tx) => tx.customer.create({ data: { ...data, orgId, createdById: actor.id } }),
     (customer) => ({
       actorId: actor.id,
       action: "customer.create",
@@ -37,8 +38,12 @@ export async function createCustomer(actor: Actor, input: unknown) {
 
 export async function listCustomers(actor: Actor, search?: string) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view customers.");
+  const orgId = await actorOrgId(actor);
   return prisma.customer.findMany({
-    where: search ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { phone: { contains: search } }] } : {},
+    where: {
+      orgId,
+      ...(search ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { phone: { contains: search } }] } : {})
+    },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: { _count: { select: { orders: true } } }
@@ -129,8 +134,9 @@ export const orderInput = z.object({
 export async function createOrder(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record orders.");
   const data = orderInput.parse(input);
+  const orgId = await actorOrgId(actor);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  requireFound(await prisma.customer.findUnique({ where: { id: data.customerId } }), "Customer not found.");
+  requireFound(await prisma.customer.findFirst({ where: { id: data.customerId, orgId } }), "Customer not found.");
 
   const status = data.status ?? "ENQUIRY";
   type PreparedLine = {
