@@ -61,14 +61,20 @@ async function submit(path: string, work: () => Promise<unknown>): Promise<never
   redirect(`${path}?ok=1`);
 }
 
+function safeCallback(value: string): string {
+  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
+  return value;
+}
+
 export async function loginAction(formData: FormData): Promise<void> {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
+  const callbackUrl = safeCallback(String(formData.get("callbackUrl") ?? "/"));
   try {
-    await signIn("credentials", { email, password, redirectTo: "/" });
+    await signIn("credentials", { email, password, redirectTo: callbackUrl });
   } catch (error) {
     if (isRedirect(error)) throw error;
-    redirect(`/login?error=${encodeURIComponent("Email or password is incorrect.")}`);
+    redirect(`/login?error=${encodeURIComponent("Email or password is incorrect.")}&callbackUrl=${encodeURIComponent(callbackUrl)}`);
   }
 }
 

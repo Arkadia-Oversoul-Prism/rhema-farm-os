@@ -5,11 +5,12 @@ import { loginAction } from "@/app/actions";
 export default async function LoginPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; callbackUrl?: string }>;
 }) {
   const actor = await currentActor();
   if (actor) redirect("/");
-  const { error } = await searchParams;
+  const { error, callbackUrl } = await searchParams;
+  const target = callbackUrl && callbackUrl.startsWith("/") && !callbackUrl.startsWith("//") ? callbackUrl : "/";
 
   return (
     <main style={{ maxWidth: 420, paddingTop: 40 }}>
@@ -24,6 +25,7 @@ export default async function LoginPage({
         {error ? <div className="alert error">{error}</div> : null}
 
         <form action={loginAction}>
+          <input type="hidden" name="callbackUrl" value={target} />
           <label htmlFor="email">Email</label>
           <input id="email" name="email" type="email" autoComplete="username" required />
 

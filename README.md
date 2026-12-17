@@ -12,7 +12,7 @@ prediction, WhatsApp automation, payroll, tax accounting, bank integration or au
 - Next.js 15 (App Router), React 19, TypeScript
 - PostgreSQL 16 (CI pins 16; local development was verified on PostgreSQL 17, which is
   schema-compatible)
-- Prisma 6 with a single initial migration
+- Prisma 6 with versioned migrations
 - NextAuth v5 credentials sign-in, Argon2id password hashes
 - npm; Node.js 20.9+ (CI uses 22)
 
@@ -44,6 +44,18 @@ overwrites an existing password.
 
 Division access is a separate grant (`READ`, `WRITE`, `MANAGE`). Every API route and page checks
 capabilities server-side and then checks division access. Hiding a link is never the control.
+
+## Governed AI access
+
+Claude, ChatGPT and other compatible MCP clients can use the remote MCP endpoint at `/api/mcp`.
+The signed-in human is always the actor; the AI platform is only the client/source. Writes need an
+explicit, revocable `ai:data:write` grant in addition to the existing role and division permissions.
+Bulk changes and Excel imports require a human confirmation before commit. The `EXECUTIVE` role can
+never receive a write grant.
+
+See [docs/ai-governed-data-access.md](docs/ai-governed-data-access.md) for the architecture, client
+connection steps, migration notes and test evidence. The public connection page is
+`/docs/ai-connections`.
 
 Recipe access and finance access are explicit per-user flags in addition to role, because
 Daddy's formulation is proprietary and the accounts must not be visible to ordinary operational

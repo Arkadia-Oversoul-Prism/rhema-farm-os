@@ -11,12 +11,26 @@ const TX_WRITE = /tx\.\w+\.(?:create|createMany|update|updateMany|upsert|delete|
 // list short and justified; anything else must own its audit event.
 const CALLER_AUDITED = new Map([
   ["fulfilWithinTransaction", "called only from audited fulfilOrder and recordDelivery"],
-  ["resolveBreed", "runs inside the audited animal create/update transaction"]
+  ["resolveBreed", "runs inside the audited animal create/update transaction"],
+  ["createRefreshToken", "runs inside the audited token exchange/refresh transaction"]
 ]);
 
 // Every audit action the service layer is expected to emit. Adding a material
 // mutation without an action here fails the test.
 const EXPECTED_ACTIONS = [
+  "ai.authorization.grant",
+  "ai.authorization.revoke",
+  "ai.import.prepare",
+  "ai.import.stage",
+  "ai.oauth.client.register",
+  "ai.oauth.grant",
+  "ai.oauth.revoke",
+  "ai.oauth.token",
+  "ai.oauth.token.refresh",
+  "ai.operation.cancel",
+  "ai.operation.commit",
+  "ai.operation.confirm",
+  "ai.operation.prepare",
   "animal.create",
   "animal.health.record",
   "animal.move",
@@ -101,7 +115,7 @@ test("every writing service function has a transaction-bound audit event", () =>
       const hasWithAudit = block.body.includes("withAudit(");
       const hasInlineAudit =
         block.body.includes("recordAudit(") &&
-        (block.body.includes("withSerializable(") || block.body.includes("$transaction("));
+        (block.body.includes("withSerializable(") || block.body.includes("$transaction(") || block.body.includes("withTransaction("));
       assert.ok(
         hasWithAudit || hasInlineAudit,
         `${file}:${block.name} writes business data without an audit event in the same transaction`
@@ -117,6 +131,7 @@ test("audit calls never run outside a transaction", () => {
       assert.ok(
         block.body.includes("withSerializable(") ||
           block.body.includes("$transaction(") ||
+          block.body.includes("withTransaction(") ||
           block.body.includes("withAudit("),
         `${file}:${block.name} records an audit event outside a transaction`
       );

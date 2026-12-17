@@ -1,0 +1,268 @@
+# Governed AI data access
+
+Rhema Farm OS now exposes a governed remote MCP boundary for Claude, ChatGPT and other compatible clients. The authenticated human account is always the actor. The AI platform is recorded only as the client/source.
+
+This document covers the implemented model, the tools, the client connection flow, the deployment steps and the test evidence. Production migration, production permission changes and production deployment were **not** executed.
+
+## Architecture
+
+```
+Claude / ChatGPT / other MCP clients
+        ↓  HTTPS + OAuth 2.1 bearer token
+Remote MCP gateway: /api/mcp
+        ↓  token + principal resolution
+Rhema authentication and authorization
+        ↓  existing services and business validation
+Prisma transaction + AuditEvent
+        ↓
+Neon PostgreSQL
+```
+
+The gateway exposes application capabilities, never SQL or database credentials.
+
+## Identity model
+
+- The OAuth access token identifies a `User` and an `Organisation`. It also carries the client id, grant id, scopes and a unique request id.
+- `resolveAiPrincipal()` verifies the token signature, issuer, audience and expiry, then reloads the `AiOAuthGrant`, user, client and organisation from the database. A token whose user, organisation or grant no longer matches is rejected.
+- A user-supplied `actorId` or `userId` argument is rejected. The tool layer never uses it as identity.
+- `Actor` now carries `orgId` for real sessions and AI principals. Division access checks reject a division that belongs to another organisation.
+- The AI client name is stored as a source label such as `ai:claude` or `ai:chatgpt`. It is never written to `AuditEvent.actorId`.
+
+## Permission model
+
+No new role was created. Roles are unchanged:
+
+| Person | Role | AI write grant |
+| --- | --- | --- |
+| Prestige | `ADMIN` | Explicit `ai:data:write` |
+| Praise | `OPERATIONS_MANAGER` | Explicit `ai:data:write` |
+| Daddy | `EXECUTIVE` | None, and cannot receive one |
+
+`AiAuthorization` is the explicit, revocable per-user grant. It is separate from the user's role and from the OAuth connection (`AiOAuthGrant`). Revoking the authorization does not change the role or the password.
+
+Every AI-originated write must pass all of these checks:
+
+1. Valid access token and active human account.
+2. Valid organisation membership.
+3. Active `AiAuthorization` containing `ai:data:write` (and, at commit time, still active).
+4. The token and the OAuth connection both carry `ai:data:write`.
+5. The existing role capability permits the business operation (`ops:write`, `sales:write`, `finance:write`, etc.).
+6. The existing division/resource permission permits the operation.
+7. The service layer's business validation passes.
+8. For bulk/import operations, a valid human confirmation exists.
+
+`evaluateAiWrite()` is the pure rule. `assertAiWrite()` applies it on the gateway. `commitPendingOperation()` re-checks the grant and each operation's role capability at commit time, so a grant revoked after confirmation still blocks the write.
+
+`EXECUTIVE` is rejected before any other grant check. `grantAiAuthorization()` also refuses to create an `AiAuthorization` for an `EXECUTIVE` user. The admin UI hides the grant control for that role.
+
+## OAuth and discovery
+
+Implemented endpoints:
+
+- `GET /.well-known/oauth-authorization-server` — authorization server metadata.
+- `GET /.well-known/oauth-protected-resource` — protected resource metadata for `/api/mcp`.
+- `POST /api/oauth/register` — dynamic client registration. Redirect URIs must be HTTPS (loopback HTTP is allowed for development), and must not contain a fragment.
+- `GET /oauth/authorize` — human consent page. Requires a signed-in session; it shows the requesting client and whether the account has an AI-write grant.
+- `POST /api/oauth/authorize` — session-authenticated JSON consent endpoint used by native clients and acceptance tests. It rejects cross-origin browser requests.
+- `POST /api/oauth/token` — authorization-code exchange with PKCE S256, plus refresh-token rotation.
+- `POST /api/oauth/revoke` — revokes an access or refresh token.
+
+Access tokens are HMAC-SHA256 JWTs signed with `AI_TOKEN_SECRET` (or `AUTH_SECRET` as a fallback). The issuer and audience are derived from `AI_PUBLIC_BASE_URL` (or `AUTH_URL`). The audience is `${base}/api/mcp`.
+
+Authorization codes expire after 5 minutes and are single-use. Access tokens expire after 15 minutes. Refresh tokens expire after 30 days and rotate on use.
+
+## Tools
+
+Read and search:
+
+- `rhema_whoami`
+- `rhema_list_records`
+- `rhema_get_record`
+- `rhema_validate_change`
+- `rhema_get_audit_evidence` (requires `audit:read`)
+
+Single writes:
+
+- `rhema_create_record`
+- `rhema_update_record`
+
+Governed bulk workflow:
+
+- `rhema_prepare_bulk_operation`
+- `rhema_get_pending_operation`
+- `rhema_confirm_pending_operation`
+- `rhema_cancel_pending_operation`
+- `rhema_get_operation_status`
+
+Excel import:
+
+- `POST /api/ai/imports` (authenticated upload; session or bearer)
+- `rhema_inspect_import`
+- `rhema_prepare_import`
+- `rhema_import_status`
+
+There is no generic SQL tool and no delete tool. Destructive bulk replacement is not exposed.
+
+## Human confirmation
+
+`rhema_prepare_bulk_operation` and `rhema_prepare_import` validate the request, resolve existing records, build create/update/skip/error counts and before/after rows, and persist an `AiPendingOperation` with:
+
+- the authenticated human and organisation,
+- the AI client and grant,
+- an immutable preview hash,
+- an expiry,
+- a review URL.
+
+The human opens `/ai/pending/<id>`, inspects the preview and confirms through the normal signed-in application. Confirmation:
+
+- is bound to the owner and cannot be transferred,
+- is one-time and cannot be reused,
+- expires after 10 minutes,
+- records `confirmedById` and an `ai.operation.confirm` audit event.
+
+The AI client commits with `rhema_confirm_pending_operation`. The server independently re-checks the owner, organisation, client, confirmation, expiry, supplied preview hash, recomputed preview hash and current AI-write authorization. The status transition is a conditional `updateMany`, so two concurrent commits cannot both succeed. A committed operation replays its stored result without writing again.
+
+## Excel import
+
+`POST /api/ai/imports` accepts a multipart workbook, an entity name and an optional idempotency key. The original workbook is stored under `IMPORT_ROOT` with a random key and a SHA-256 hash. The database records the original filename, size, hash, sheet, row numbers and raw/normalised row values.
+
+`rhema_inspect_import` returns sheet names and headers. `rhema_prepare_import` maps columns, validates types and required fields, checks division and foreign-key references, detects duplicates and existing-record conflicts, and builds the preview. `rhema_import_status` returns the batch status, counts, row outcomes, provenance and audit events.
+
+The commit is transactional. Approved creates/updates commit together; an error rolls the whole batch back and leaves the confirmation usable. Invalid rows are reported before commit and are never invented or silently replaced. Re-uploading with the same idempotency key returns the existing batch and does not create a second import.
+
+`exceljs` was added to `package.json` for workbook parsing. No other runtime dependency was added.
+
+## Audit
+
+Every successful mutation writes audit events in the same transaction:
+
+- the existing service event (`animal.create`, `animal.update`, `finance.transaction.create`, ...),
+- an AI event (`ai.write.create`, `ai.write.update`) for single writes,
+- `ai.operation.prepare`, `ai.operation.confirm`, `ai.operation.commit` for governed operations,
+- `ai.import.stage`, `ai.import.prepare` for imports.
+
+The audit context contains the human `actorId`, `orgId`, division scope where applicable, AI client id/name, source (`ai:claude`, `ai:chatgpt`, ...), request id, operation id, import batch id, confirmation id and before/after values. Tokens, passwords and secrets are never logged.
+
+If audit persistence fails, `withAudit()`/`recordAudit()` and the business mutation share one transaction, so the mutation rolls back. The atomicity suite proves this with a PostgreSQL trigger that rejects `AuditEvent` inserts.
+
+## Client connection
+
+### Claude
+
+1. In the Claude client, add a remote MCP server with URL `https://<rhema-host>/api/mcp`.
+2. Complete the OAuth flow. Sign in with the individual Rhema account, not a shared account.
+3. Approve the connection. Read access follows that account's role and divisions.
+4. For writes, an administrator must first grant `ai:data:write` on `/admin/ai`.
+
+### ChatGPT
+
+1. Use a ChatGPT workspace/client that supports remote MCP connectors and OAuth.
+2. Add `https://<rhema-host>/api/mcp` as the connector URL.
+3. Complete the same OAuth flow with the individual Rhema account.
+4. Approve the connection. The same permission model applies; there is no ChatGPT-specific permission system.
+
+Remote MCP/connector availability and UI wording vary by plan and release. If a client cannot complete OAuth 2.1 with PKCE, use another compatible MCP client. The server boundary is identical.
+
+The public connection page is served at `/docs/ai-connections`.
+
+## Environment variables
+
+See `.env.example`. Relevant values:
+
+- `DATABASE_URL` — PostgreSQL connection string.
+- `AUTH_SECRET` — NextAuth session secret; also the fallback token secret.
+- `AUTH_URL` — public application origin.
+- `AI_TOKEN_SECRET` — dedicated AI token signing key, at least 32 characters. Recommended in production.
+- `AI_PUBLIC_BASE_URL` — public origin used in OAuth metadata; defaults to `AUTH_URL`.
+- `IMPORT_ROOT` — workbook storage directory; defaults to `./storage/imports`.
+- `AI_IMPORT_MAX_BYTES` — upload limit; default 10 MiB.
+- `AI_IMPORT_MAX_ROWS` — row limit; default 5000.
+- `MEDIA_ROOT` — existing media storage; unchanged.
+
+No secret values are committed.
+
+## Deployment and migration
+
+The migration is `prisma/migrations/20261217014018_ai_governance`.
+
+For a disposable or staging database only:
+
+```bash
+# Review the migration first.
+npx prisma migrate deploy
+npx prisma generate
+npm run build
+```
+
+Then:
+
+1. Set `AI_TOKEN_SECRET` to a new random value of at least 32 characters.
+2. Set `AI_PUBLIC_BASE_URL` to the public HTTPS origin.
+3. Ensure `IMPORT_ROOT` is writable by the application and is not inside the public web root.
+4. Grant `ai:data:write` only to the named individuals who need it. Do not grant it to `EXECUTIVE`.
+5. Sign in as each person and approve their own AI connection.
+6. Run a read-only smoke test, then a single confirmed test write in a non-production database.
+
+Do **not** run these steps against production until the implementation and test evidence have been reviewed and a separate production approval is given. This change does not modify production accounts, passwords, permissions, secrets, OAuth configuration or records.
+
+## Test evidence
+
+Executed in the implementation workspace against a disposable PostgreSQL database:
+
+| Command | Result |
+| --- | --- |
+| `npx tsc --noEmit` | Pass |
+| `npm run test:unit` | 14 passed, 0 failed |
+| `npm run test:atomic` | 7 passed, 0 failed |
+| `npm run test:e2e` | 24 passed, 0 failed (13 AI governance + 11 existing workflow/regression) |
+| `npm run build` | Pass |
+
+The AI end-to-end suite proves:
+
+- Prestige, Praise and Daddy resolve to the correct human id through both Claude and ChatGPT.
+- Prestige and Praise create and update records through Claude and ChatGPT; Praise also writes through a third client (Gemini).
+- The persisted `createdById` is the human, and the audit `source` is `ai:claude`, `ai:chatgpt` or `ai:gemini`.
+- Daddy can read but cannot create, update, bulk prepare, confirm, delete or impersonate another actor. His role remains `EXECUTIVE` and he has no `AiAuthorization`.
+- Fabricated `actorId`/`userId` arguments are rejected.
+- Invalid tokens, inactive users, revoked connections and revoked grants are denied.
+- Cross-organisation reads and writes are denied.
+- Praise cannot read recipes or finance, cannot create finance records, cannot create divisions and cannot write outside his divisions.
+- Bulk operations require a human confirmation, cannot be transferred, expire, reject a changed preview and do not commit twice.
+- Excel rows are validated before commit; duplicates and existing records are detected; the original workbook hash matches the stored file; a duplicate upload is idempotent.
+- An audit insert failure rolls back the business mutation and leaves the confirmation usable.
+
+## Files
+
+Created:
+
+- `src/lib/services/ai.ts` — authorizations, OAuth grants/tokens, pending operations, commit and status.
+- `src/lib/services/imports.ts` — workbook staging, preparation and transactional import.
+- `src/lib/ai/auth.ts`, `config.ts`, `tokens.ts`, `protocol.ts`, `tools.ts`, `entities.ts`, `import-specs.ts`, `workbook.ts`, `import-storage.ts`.
+- `src/app/api/mcp/route.ts`, `src/app/api/oauth/*`, `src/app/api/admin/ai-authorizations/*`, `src/app/api/ai/*`, `src/app/well-known/[...path]/route.ts`.
+- `src/app/oauth/authorize/page.tsx`, `src/app/ai/pending/[id]/page.tsx`, `src/app/admin/ai/page.tsx`, `src/app/docs/ai-connections/page.tsx`.
+- `src/app/actions/ai.ts`.
+- `prisma/migrations/20261217014018_ai_governance/`.
+- `tests/unit/ai-governance.test.ts`, `tests/e2e/ai-governance.test.mjs`.
+
+Changed:
+
+- `prisma/schema.prisma` — AI models and enums.
+- `src/lib/audit.ts` — transaction-aware audit context and fallback.
+- `src/lib/transaction.ts` — shared transaction/ambient context.
+- `src/lib/permissions.ts`, `src/lib/session.ts`, `src/lib/access.ts` — `orgId` on the actor and organisation-aware division checks.
+- `src/lib/services/animals.ts`, `common.ts`, `summary.ts` — transaction nesting and unassigned asset scope for organisation-wide actors.
+- `src/app/actions.ts`, `src/app/login/page.tsx` — safe post-login return to the consent page.
+- `src/app/admin/page.tsx` — link to AI access.
+- `next.config.ts` — `.well-known` rewrite.
+- `package.json`, `package-lock.json` — `exceljs`.
+- `.env.example`, `tests/unit/audit-coverage.test.ts`, `tests/atomicity/audit.test.ts`, `tests/e2e/harness.mjs`.
+
+## Unresolved limitations
+
+- The schema is effectively single-organisation for records without a division (for example ingredients, customers, suppliers and audit events). Division-bound operations enforce the organisation; a true multi-organisation deployment would need an explicit `orgId` on those tables.
+- The AI grant has two scopes (`ai:data:read`, `ai:data:write`), not per-entity scopes. Per-entity limits come from the existing role, division and service rules.
+- There is no delete tool and no destructive bulk replacement.
+- The consent page and confirmation page require a normal signed-in browser session. There is no email or mobile approval channel.
+- Client support for remote MCP connectors varies. The server implements discovery, dynamic registration, authorization code + PKCE and the MCP endpoint; a client that cannot complete that flow cannot connect.
+- The acceptance tests drive the real OAuth and MCP gateway with registered clients named Claude, ChatGPT and Gemini. They do not automate the vendor-hosted applications; a live connection still depends on the client completing the standard flow.
+- Production activation remains a separate approval. No production migration, account change, import, record change, secret change or deployment was performed.

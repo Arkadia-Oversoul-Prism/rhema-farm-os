@@ -8,6 +8,8 @@ import * as assets from "../../src/lib/services/assets";
 import * as feed from "../../src/lib/services/feed";
 import * as sales from "../../src/lib/services/sales";
 import type { Actor } from "../../src/lib/permissions";
+import { commitPendingOperation } from "../../src/lib/services/ai";
+import { previewHash } from "../../src/lib/ai/tokens";
 
 const FAILURE_FUNCTION = "rhema_test_fail_audit_fn";
 const FAILURE_TRIGGER = "rhema_test_fail_audit_trg";
@@ -75,13 +77,14 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true, orgId: org.id };
   manager = {
     id: managerUser.id,
     name: managerUser.name,
     role: "OPERATIONS_MANAGER",
     canAccessRecipes: false,
-    canAccessFinance: false
+    canAccessFinance: false,
+    orgId: org.id
   };
 
   const ingredient = await prisma.ingredient.create({ data: { name: "Atomic maize", unit: "kg" } });
@@ -213,4 +216,100 @@ test("audit failure rolls back an order and its animal reservation", async () =>
   assert.equal(await prisma.order.count(), 1);
   assert.equal((await prisma.animal.findUniqueOrThrow({ where: { id: animalId } })).status, "RESERVED");
   assert.equal(await prisma.auditEvent.count({ where: { entityType: "Order", entityId: order.id } }), 1);
+});
+
+
+test("audit failure rolls back an AI commit and leaves the confirmation usable", async () => {
+  const client = await prisma.aiClient.create({
+    data: { id: "atomic-ai-client", name: "Atomic Claude", redirectUris: ["https://atomic.test/cb"] }
+  });
+  const grant = await prisma.aiOAuthGrant.create({
+    data: {
+      userId: manager.id,
+      clientId: client.id,
+      orgId: manager.orgId!,
+      scopes: ["ai:data:read", "ai:data:write"]
+    }
+  });
+  await prisma.aiAuthorization.create({
+    data: {
+      userId: manager.id,
+      orgId: manager.orgId!,
+      scopes: ["ai:data:read", "ai:data:write"],
+      grantedById: admin.id
+    }
+  });
+
+  const tag = "ATOMIC-AI-1";
+  const operations = [{ entity: "animal", action: "create" as const, values: { divisionId: divisionOne, species: "RABBIT", tag } }];
+  const rows = [
+    { index: 0, entity: "animal", action: "create", status: "CREATE" as const, values: operations[0].values }
+  ];
+  const summary = { total: 1, create: 1, update: 0, skip: 0, error: 0 };
+  const hash = previewHash({ operations, rows, summary });
+  const operation = await prisma.aiPendingOperation.create({
+    data: {
+      orgId: manager.orgId!,
+      userId: manager.id,
+      clientId: client.id,
+      grantId: grant.id,
+      kind: "bulk",
+      summary: "Atomic AI commit",
+      payload: { operations },
+      preview: { rows, summary },
+      previewHash: hash,
+      requestId: "atomic-ai-request",
+      expiresAt: new Date(Date.now() + 600_000),
+      status: "CONFIRMED",
+      confirmedAt: new Date(),
+      confirmedById: manager.id,
+      confirmationExpiresAt: new Date(Date.now() + 600_000)
+    }
+  });
+
+  await installAuditFailure();
+  await assert.rejects(() =>
+    commitPendingOperation(operation.id, {
+      actor: manager,
+      orgId: manager.orgId!,
+      clientId: client.id,
+      grantId: grant.id,
+      requestId: "atomic-ai-commit",
+      source: "ai:atomic-claude",
+      previewHash: hash
+    })
+  );
+  assert.equal(await prisma.animal.count({ where: { tag } }), 0, "the animal must roll back");
+  assert.equal(
+    (await prisma.aiPendingOperation.findUniqueOrThrow({ where: { id: operation.id } })).status,
+    "CONFIRMED",
+    "the one-time confirmation must survive a failed commit"
+  );
+  await removeAuditFailure();
+
+  const committed = await commitPendingOperation(operation.id, {
+    actor: manager,
+    orgId: manager.orgId!,
+    clientId: client.id,
+    grantId: grant.id,
+    requestId: "atomic-ai-commit",
+    source: "ai:atomic-claude",
+    previewHash: hash
+  });
+  assert.equal(committed.replayed, false);
+  assert.equal(await prisma.animal.count({ where: { tag } }), 1);
+  const event = await prisma.auditEvent.findFirst({ where: { action: "ai.operation.commit", entityId: operation.id } });
+  assert.ok(event, "the commit audit event must exist");
+  assert.equal(event?.actorId, manager.id);
+
+  const replay = await commitPendingOperation(operation.id, {
+    actor: manager,
+    orgId: manager.orgId!,
+    clientId: client.id,
+    grantId: grant.id,
+    requestId: "atomic-ai-replay",
+    source: "ai:atomic-claude"
+  });
+  assert.equal(replay.replayed, true);
+  assert.equal(await prisma.animal.count({ where: { tag } }), 1, "a replay must not create a second animal");
 });

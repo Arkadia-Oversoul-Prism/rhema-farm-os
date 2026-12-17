@@ -1,5 +1,6 @@
 import { AppShell } from "@/components/AppShell";
 import { Notice } from "@/components/Notice";
+import Link from "next/link";
 import { requirePageActor } from "@/lib/session";
 import { listDivisions, listLocations, listUsers } from "@/lib/services/organisation";
 import { addDivisionAction, addLocationAction, addUserAction, grantAccessAction } from "@/app/actions";
@@ -19,6 +20,17 @@ export default async function AdminPage({
   return (
     <AppShell actor={actor} title="Settings" subtitle="Divisions, locations, accounts and access.">
       <Notice ok={ok} error={error} />
+
+      <div className="card">
+        <strong>AI data access</strong>
+        <p className="muted">
+          Give an individual account an explicit, revocable ai:data:write grant. Roles never change. The EXECUTIVE role
+          stays read-only.
+        </p>
+        <Link className="btn secondary" href="/admin/ai">
+          Manage AI access
+        </Link>
+      </div>
 
       <h2>Divisions</h2>
       <div className="card">

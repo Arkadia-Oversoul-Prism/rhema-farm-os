@@ -6,6 +6,7 @@ import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../acce
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
+import { withTransaction } from "../transaction";
 import type { Prisma } from "@prisma/client";
 
 const speciesEnum = z.enum(["RABBIT", "DOG", "FISH", "POULTRY", "OTHER"]);
@@ -424,7 +425,7 @@ export async function createLitter(actor: Actor, input: unknown) {
     throw new ApiError(400, "More puppies were listed than were born alive.");
   }
 
-  const litter = await prisma.$transaction(async (tx) => {
+  const litter = await withTransaction(async (tx) => {
     const created = await tx.litter.create({
       data: {
         divisionId: data.divisionId,

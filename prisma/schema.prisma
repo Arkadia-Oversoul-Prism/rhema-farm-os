@@ -208,6 +208,10 @@ model Organisation {
   createdAt DateTime   @default(now())
   divisions Division[]
   users     User[]
+  aiAuthorizations AiAuthorization[]
+  aiOAuthGrants    AiOAuthGrant[]
+  aiPendingOperations AiPendingOperation[]
+  aiImportBatches  AiImportBatch[]
 }
 
 model Division {
@@ -235,6 +239,7 @@ model Division {
   tasks       Task[]
   media       Media[]
   stockMovements StockMovement[]
+  aiImportBatches AiImportBatch[]
 
   @@unique([orgId, code])
 }
@@ -275,6 +280,10 @@ model User {
   batches          ProductionBatch[]
   transactions     Transaction[]
   media            Media[]
+  aiAuthorization  AiAuthorization?
+  aiOAuthGrants    AiOAuthGrant[]
+  aiPendingOperations AiPendingOperation[]
+  aiImportBatches  AiImportBatch[]
 }
 
 model DivisionAccess {
@@ -928,9 +937,194 @@ model AuditEvent {
   entityType String
   entityId   String?
   divisionId String?
+  source     String?
+  requestId  String?
   context    Json?
   createdAt  DateTime @default(now())
 
   @@index([entityType, entityId])
   @@index([createdAt])
+  @@index([requestId])
+  @@index([source, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Governed AI data access
+//
+// The authenticated human is always the actor. AiOAuthGrant records an AI
+// client connection; AiAuthorization records the explicit, revocable grant
+// that permits that human to write through AI. Neither changes the user's role.
+// ---------------------------------------------------------------------------
+
+enum AiOperationStatus {
+  PENDING
+  CONFIRMED
+  COMMITTED
+  CANCELLED
+  EXPIRED
+  FAILED
+}
+
+enum AiImportStatus {
+  STAGED
+  INSPECTED
+  PREPARED
+  COMMITTED
+  FAILED
+  CANCELLED
+}
+
+model AiAuthorization {
+  id          String    @id @default(cuid())
+  userId      String    @unique
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgId       String
+  org         Organisation @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  scopes      String[]  @default(["ai:data:read"])
+  note        String?
+  grantedById String?
+  grantedAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  revokedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([orgId, revokedAt])
+}
+
+model AiClient {
+  id           String   @id
+  name         String
+  redirectUris String[]
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  grants       AiOAuthGrant[]
+  pendingOperations AiPendingOperation[]
+}
+
+model AiOAuthGrant {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId     String
+  client       AiClient @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  orgId        String
+  org          Organisation @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  scopes       String[]
+  createdAt    DateTime @default(now())
+  lastUsedAt   DateTime?
+  revokedAt    DateTime?
+  revokedById  String?
+  refreshTokens AiRefreshToken[]
+  authorizationCodes AiAuthorizationCode[]
+
+  @@unique([userId, clientId])
+  @@index([orgId, revokedAt])
+}
+
+model AiRefreshToken {
+  id          String   @id @default(cuid())
+  grantId     String
+  grant       AiOAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  tokenHash   String   @unique
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+  rotatedToId String?
+}
+
+model AiAuthorizationCode {
+  id                  String   @id @default(cuid())
+  codeHash            String   @unique
+  grantId             String
+  grant               AiOAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  redirectUri         String
+  scopes              String[]
+  codeChallenge       String
+  codeChallengeMethod String   @default("S256")
+  expiresAt           DateTime
+  usedAt              DateTime?
+  createdAt           DateTime @default(now())
+}
+
+model AiPendingOperation {
+  id             String   @id @default(cuid())
+  orgId          String
+  org            Organisation @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId       String?
+  client         AiClient? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  grantId        String?
+  kind           String   @default("bulk")
+  summary        String
+  payload        Json
+  preview        Json
+  previewHash    String
+  status         AiOperationStatus @default(PENDING)
+  requestId      String
+  idempotencyKey String?  @unique
+  importBatchId  String?  @unique
+  importBatch    AiImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+  expiresAt      DateTime
+  confirmedAt    DateTime?
+  confirmedById  String?
+  confirmationExpiresAt DateTime?
+  committedAt    DateTime?
+  cancelledAt    DateTime?
+  result         Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([userId, status])
+  @@index([orgId, status])
+  @@index([expiresAt])
+}
+
+model AiImportBatch {
+  id               String   @id @default(cuid())
+  orgId            String
+  org              Organisation @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  divisionId       String?
+  division         Division? @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  status           AiImportStatus @default(STAGED)
+  entityName       String
+  originalFilename String
+  storageKey       String
+  fileHash         String
+  fileSize         Int
+  sheetName        String?
+  mapping          Json?
+  counts           Json?
+  idempotencyKey   String   @unique
+  error            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  committedAt      DateTime?
+  rows             AiImportRow[]
+  pendingOperation AiPendingOperation?
+
+  @@index([userId, createdAt])
+  @@index([orgId, status])
+}
+
+model AiImportRow {
+  id         String   @id @default(cuid())
+  batchId    String
+  batch      AiImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  rowNumber  Int
+  sheetName  String
+  sourceHash String
+  raw        Json
+  normalized Json?
+  status     String   @default("PENDING")
+  entityType String?
+  entityId   String?
+  error      String?
+  createdAt  DateTime @default(now())
+
+  @@unique([batchId, sheetName, rowNumber])
+  @@index([batchId, status])
 }

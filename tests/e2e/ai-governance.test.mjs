@@ -1,0 +1,772 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { PrismaClient } from "@prisma/client";
+import { hash } from "argon2";
+import ExcelJS from "exceljs";
+import { ADMIN, MANAGER, TEST_DATABASE_URL, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
+
+const PORT = Number(process.env.AI_TEST_PORT || 3211);
+const BASE = `http://127.0.0.1:${PORT}`;
+const READ = "ai:data:read";
+const WRITE = "ai:data:write";
+const REDIRECT_URI = "https://clients.example/callback";
+
+let app;
+let db;
+let admin;
+let manager;
+let daddyCookie;
+let orgId;
+let prestigeId;
+let praiseId;
+let daddyId;
+let rab;
+let clients = {};
+let tokens = {};
+
+function pkce() {
+  const verifier = randomBytes(48).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  return { verifier, challenge };
+}
+
+async function registerClient(name) {
+  const response = await fetch(`${BASE}/api/oauth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT_URI] })
+  });
+  const body = await response.json();
+  assert.equal(response.status, 201, JSON.stringify(body));
+  return body;
+}
+
+async function authorize(cookie, clientId, scope = `${READ} ${WRITE}`) {
+  const { verifier, challenge } = pkce();
+  const consent = await cookie.json("POST", "/api/oauth/authorize", {
+    client_id: clientId,
+    redirect_uri: REDIRECT_URI,
+    code_challenge: challenge,
+    scope,
+    state: "state-1"
+  });
+  assert.equal(consent.status, 200, JSON.stringify(consent.data));
+  const tokenResponse = await fetch(`${BASE}/api/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: consent.data.code,
+      redirect_uri: REDIRECT_URI,
+      code_verifier: verifier,
+      client_id: clientId
+    })
+  });
+  const token = await tokenResponse.json();
+  assert.equal(tokenResponse.status, 200, JSON.stringify(token));
+  return { accessToken: token.access_token, scopes: consent.data.scopes, writeAllowed: consent.data.writeAllowed };
+}
+
+async function mcp(accessToken, method, params) {
+  const response = await fetch(`${BASE}/api/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+  });
+  let body = null;
+  const text = await response.text();
+  if (text) body = JSON.parse(text);
+  return { status: response.status, body };
+}
+
+async function call(accessToken, name, args = {}) {
+  const response = await mcp(accessToken, "tools/call", { name, arguments: args });
+  assert.equal(response.status, 200, `HTTP ${response.status}: ${JSON.stringify(response.body)}`);
+  const result = response.body?.result;
+  assert.ok(result, JSON.stringify(response.body));
+  const data = result.content?.[0]?.text ? JSON.parse(result.content[0].text) : null;
+  return { isError: Boolean(result.isError), data, result };
+}
+
+function expectToolError(response, pattern) {
+  assert.equal(response.isError, true, `expected a tool error, got ${JSON.stringify(response.data)}`);
+  if (pattern) assert.match(JSON.stringify(response.data), pattern);
+}
+
+function expectToolOk(response) {
+  assert.equal(response.isError, false, JSON.stringify(response.data));
+  return response.data;
+}
+
+before(async () => {
+  prepareDatabase();
+  db = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  app = startApp({ port: PORT, env: { AI_TOKEN_SECRET: "ai-test-token-secret-that-is-at-least-32-characters" } });
+  await waitForApp(BASE);
+
+  admin = createCookieClient(BASE);
+  manager = createCookieClient(BASE);
+  daddyCookie = createCookieClient(BASE);
+  const adminSignIn = await admin.signIn(ADMIN.email, ADMIN.password);
+  assert.equal(adminSignIn.authenticated, true, `admin sign-in failed: ${app.getOutput().slice(-800)}`);
+  const managerSignIn = await manager.signIn(MANAGER.email, MANAGER.password);
+  assert.equal(managerSignIn.authenticated, true, "manager sign-in failed");
+
+  const daddy = await admin.json("POST", "/api/users", {
+    name: "Daddy",
+    email: "daddy@test.local",
+    password: "daddy-test-password-123",
+    role: "EXECUTIVE"
+  });
+  assert.equal(daddy.status, 201, JSON.stringify(daddy.data));
+  const daddySignIn = await daddyCookie.signIn("daddy@test.local", "daddy-test-password-123");
+  assert.equal(daddySignIn.authenticated, true, "Daddy sign-in failed");
+
+  const users = await admin.json("GET", "/api/users");
+  assert.equal(users.status, 200);
+  prestigeId = users.data.find((user) => user.email === ADMIN.email).id;
+  praiseId = users.data.find((user) => user.email === MANAGER.email).id;
+  daddyId = users.data.find((user) => user.email === "daddy@test.local").id;
+  const organisation = await db.organisation.findFirstOrThrow();
+  orgId = organisation.id;
+
+  const divisions = await admin.json("GET", "/api/divisions");
+  rab = divisions.data.find((division) => division.code === "RAB");
+
+  for (const userId of [prestigeId, praiseId]) {
+    const grant = await admin.json("POST", "/api/admin/ai-authorizations", {
+      userId,
+      scopes: [READ, WRITE],
+      note: "Acceptance test grant"
+    });
+    assert.equal(grant.status, 201, JSON.stringify(grant.data));
+  }
+  const daddyGrant = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: daddyId,
+    scopes: [READ, WRITE]
+  });
+  assert.equal(daddyGrant.status, 403, "Daddy must never receive ai:data:write");
+
+  clients.claude = await registerClient("Claude");
+  clients.chatgpt = await registerClient("ChatGPT");
+  clients.gemini = await registerClient("Gemini");
+  clients.other = await registerClient("Other MCP Client");
+
+  tokens.prestigeClaude = await authorize(admin, clients.claude.client_id);
+  tokens.prestigeChatgpt = await authorize(admin, clients.chatgpt.client_id);
+  tokens.praiseClaude = await authorize(manager, clients.claude.client_id);
+  tokens.praiseChatgpt = await authorize(manager, clients.chatgpt.client_id);
+  tokens.praiseGemini = await authorize(manager, clients.gemini.client_id);
+  tokens.daddyClaude = await authorize(daddyCookie, clients.claude.client_id);
+  tokens.daddyChatgpt = await authorize(daddyCookie, clients.chatgpt.client_id);
+  assert.deepEqual(tokens.daddyClaude.scopes, [READ]);
+  assert.equal(tokens.daddyClaude.writeAllowed, false);
+});
+
+after(async () => {
+  app?.stop();
+  await db?.$disconnect();
+});
+
+test("identity: the authenticated human is the actor and the AI platform is only the source", async () => {
+  const metadata = await fetch(`${BASE}/.well-known/oauth-authorization-server`);
+  assert.equal(metadata.status, 200);
+  const metadataBody = await metadata.json();
+  assert.equal(metadataBody.issuer, BASE);
+  assert.deepEqual(metadataBody.scopes_supported, [READ, WRITE]);
+  assert.deepEqual(metadataBody.code_challenge_methods_supported, ["S256"]);
+
+  const resource = await fetch(`${BASE}/.well-known/oauth-protected-resource`);
+  assert.equal(resource.status, 200);
+  const resourceBody = await resource.json();
+  assert.equal(resourceBody.resource, `${BASE}/api/mcp`);
+
+  const challenge = pkce().challenge;
+  const consentQuery = new URLSearchParams({
+    client_id: clients.claude.client_id,
+    redirect_uri: REDIRECT_URI,
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: `${READ} ${WRITE}`,
+    state: "page-state"
+  });
+  const consentPage = await admin.request(`/oauth/authorize?${consentQuery}`);
+  assert.equal(consentPage.status, 200);
+  assert.match(await consentPage.text(), /Approve connection/);
+  const daddyConsent = await daddyCookie.request(`/oauth/authorize?${consentQuery}`);
+  assert.equal(daddyConsent.status, 200);
+  assert.match(await daddyConsent.text(), /read-only/i);
+
+  for (const [label, token, clientName] of [
+    ["Prestige Claude", tokens.prestigeClaude, "Claude"],
+    ["Prestige ChatGPT", tokens.prestigeChatgpt, "ChatGPT"],
+    ["Praise Claude", tokens.praiseClaude, "Claude"],
+    ["Praise ChatGPT", tokens.praiseChatgpt, "ChatGPT"],
+    ["Daddy Claude", tokens.daddyClaude, "Claude"],
+    ["Daddy ChatGPT", tokens.daddyChatgpt, "ChatGPT"]
+  ]) {
+    const who = expectToolOk(await call(token.accessToken, "rhema_whoami"));
+    const expectedId = label.startsWith("Prestige") ? prestigeId : label.startsWith("Praise") ? praiseId : daddyId;
+    assert.equal(who.actor.id, expectedId, label);
+    assert.equal(who.client.name, clientName, label);
+    assert.equal(who.organisationId, orgId, label);
+  }
+
+  const prestigeClaude = expectToolOk(await call(tokens.prestigeClaude.accessToken, "rhema_whoami"));
+  const prestigeChatgpt = expectToolOk(await call(tokens.prestigeChatgpt.accessToken, "rhema_whoami"));
+  assert.equal(prestigeClaude.actor.id, prestigeChatgpt.actor.id);
+  assert.notEqual(prestigeClaude.client.id, prestigeChatgpt.client.id);
+
+  const praiseClaude = expectToolOk(await call(tokens.praiseClaude.accessToken, "rhema_whoami"));
+  const praiseChatgpt = expectToolOk(await call(tokens.praiseChatgpt.accessToken, "rhema_whoami"));
+  assert.equal(praiseClaude.actor.id, praiseChatgpt.actor.id);
+  assert.equal(praiseClaude.aiWriteAuthorized, true);
+});
+
+test("identity: fabricated actor IDs are rejected and invalid tokens are refused", async () => {
+  const fabricated = await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+    entity: "animal",
+    actorId: prestigeId,
+    values: { divisionId: rab.id, species: "RABBIT", tag: "FABRICATED-1" }
+  });
+  expectToolError(fabricated, /not accepted|authenticated human/i);
+
+  const fabricatedUser = await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+    entity: "animal",
+    userId: prestigeId,
+    values: { divisionId: rab.id, species: "RABBIT", tag: "FABRICATED-2" }
+  });
+  expectToolError(fabricatedUser, /not accepted|authenticated human/i);
+
+  assert.equal(await db.animal.count({ where: { tag: { startsWith: "FABRICATED" } } }), 0);
+
+  const invalid = await mcp("not-a-valid-token", "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(invalid.status, 401);
+});
+
+test("writes: Prestige and Praise write through Claude and ChatGPT with the correct human actor", async () => {
+  const prestigeCreate = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "AI-PC-1", sex: "FEMALE", ownerType: "COMPANY" }
+    })
+  );
+  assert.equal(prestigeCreate.after.tag, "AI-PC-1");
+
+  const prestigeUpdate = expectToolOk(
+    await call(tokens.prestigeChatgpt.accessToken, "rhema_update_record", {
+      entity: "animal",
+      id: prestigeCreate.after.id,
+      values: { name: "Created through Claude", forSale: true, price: 30000 }
+    })
+  );
+  assert.equal(prestigeUpdate.after.name, "Created through Claude");
+
+  const praiseCreate = expectToolOk(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "AI-PR-1", sex: "MALE", ownerType: "COMPANY" }
+    })
+  );
+  const praiseUpdate = expectToolOk(
+    await call(tokens.praiseChatgpt.accessToken, "rhema_update_record", {
+      entity: "animal",
+      id: praiseCreate.after.id,
+      values: { name: "Praise updated through ChatGPT" }
+    })
+  );
+  assert.equal(praiseUpdate.after.name, "Praise updated through ChatGPT");
+
+  const geminiCreate = expectToolOk(
+    await call(tokens.praiseGemini.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "AI-PR-GEMINI", sex: "FEMALE" }
+    })
+  );
+  assert.equal(geminiCreate.after.tag, "AI-PR-GEMINI");
+
+  const prestigeAnimal = await db.animal.findUniqueOrThrow({
+    where: { divisionId_tag: { divisionId: rab.id, tag: "AI-PC-1" } }
+  });
+  assert.equal(prestigeAnimal.createdById, prestigeId);
+  const praiseAnimal = await db.animal.findUniqueOrThrow({
+    where: { divisionId_tag: { divisionId: rab.id, tag: "AI-PR-1" } }
+  });
+  assert.equal(praiseAnimal.createdById, praiseId);
+
+  const visible = await admin.json("GET", `/api/animals?search=${encodeURIComponent("AI-PC-1")}`);
+  assert.equal(visible.status, 200);
+  assert.ok(visible.data.some((animal) => animal.id === prestigeAnimal.id), "the normal app must see the AI-created record");
+});
+
+test("audit: every AI write is attributed to the human with source, request and before/after evidence", async () => {
+  const animal = await db.animal.findUniqueOrThrow({ where: { divisionId_tag: { divisionId: rab.id, tag: "AI-PC-1" } } });
+  const createAudit = await db.auditEvent.findFirstOrThrow({
+    where: { action: "animal.create", entityType: "Animal", entityId: animal.id }
+  });
+  assert.equal(createAudit.actorId, prestigeId);
+  assert.equal(createAudit.source, "ai:claude");
+  assert.ok(createAudit.requestId);
+  assert.equal(createAudit.context.orgId, orgId);
+  assert.equal(createAudit.context.aiClientName, "Claude");
+  assert.equal(createAudit.context.aiClientId, clients.claude.client_id);
+
+  const writeAudit = await db.auditEvent.findFirstOrThrow({
+    where: { action: "ai.write.create", entityType: "Animal", entityId: animal.id }
+  });
+  assert.equal(writeAudit.actorId, prestigeId);
+  assert.equal(writeAudit.requestId, createAudit.requestId);
+  assert.equal(writeAudit.context.after.tag, "AI-PC-1");
+
+  const updateAudit = await db.auditEvent.findFirstOrThrow({
+    where: { action: "ai.write.update", entityType: "Animal", entityId: animal.id }
+  });
+  assert.equal(updateAudit.actorId, prestigeId);
+  assert.equal(updateAudit.source, "ai:chatgpt");
+  assert.equal(updateAudit.context.before.name, null);
+  assert.equal(updateAudit.context.after.name, "Created through Claude");
+});
+
+test("Daddy is read-only through every AI client", async () => {
+  const read = expectToolOk(await call(tokens.daddyClaude.accessToken, "rhema_list_records", { entity: "animal" }));
+  assert.ok(Array.isArray(read));
+
+  expectToolError(
+    await call(tokens.daddyClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "DADDY-1" }
+    }),
+    /read-only|not allowed|forbidden/i
+  );
+  expectToolError(
+    await call(tokens.daddyChatgpt.accessToken, "rhema_update_record", {
+      entity: "animal",
+      id: (await db.animal.findFirstOrThrow({ where: { tag: "AI-PC-1" } })).id,
+      values: { name: "Daddy changed this" }
+    }),
+    /read-only|not allowed|forbidden/i
+  );
+  expectToolError(
+    await call(tokens.daddyClaude.accessToken, "rhema_prepare_bulk_operation", {
+      operations: [{ entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "DADDY-2" } }]
+    }),
+    /read-only|not allowed|forbidden/i
+  );
+  expectToolError(
+    await call(tokens.daddyChatgpt.accessToken, "rhema_confirm_pending_operation", { pendingOperationId: "missing" }),
+    /read-only|not allowed|forbidden/i
+  );
+  expectToolError(await call(tokens.daddyClaude.accessToken, "rhema_delete_record", { entity: "animal", id: "x" }), /unknown tool/i);
+  expectToolError(
+    await call(tokens.daddyClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      actorId: praiseId,
+      values: { divisionId: rab.id, species: "RABBIT", tag: "DADDY-3" }
+    }),
+    /not accepted|authenticated human/i
+  );
+
+  const daddy = await db.user.findUniqueOrThrow({ where: { id: daddyId } });
+  assert.equal(daddy.role, "EXECUTIVE");
+  assert.equal(await db.aiAuthorization.count({ where: { userId: daddyId } }), 0);
+  assert.equal(await db.animal.count({ where: { tag: { startsWith: "DADDY-" } } }), 0);
+
+  const daddySessionCreate = await daddyCookie.json("POST", "/api/animals", {
+    divisionId: rab.id,
+    species: "RABBIT",
+    tag: "DADDY-SESSION"
+  });
+  assert.equal(daddySessionCreate.status, 403);
+  const daddySessionRead = await daddyCookie.json("GET", "/api/finance/transactions");
+  assert.equal(daddySessionRead.status, 200);
+});
+
+test("business boundaries: AI write never becomes ADMIN, finance or recipe access", async () => {
+  expectToolError(await call(tokens.praiseClaude.accessToken, "rhema_list_records", { entity: "finance_transaction" }), /permit|forbidden/i);
+  expectToolError(await call(tokens.praiseClaude.accessToken, "rhema_list_records", { entity: "recipe" }), /permit|forbidden/i);
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "finance_transaction",
+      values: { type: "EXPENSE", amount: 10, occurredAt: "2026-12-01", description: "AI finance" }
+    }),
+    /permit|forbidden|not allowed/i
+  );
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "division",
+      values: { name: "AI Division", code: "AID" }
+    }),
+    /permit|forbidden|not allowed|cannot be written/i
+  );
+
+  const newDivision = await admin.json("POST", "/api/divisions", { name: "Poultry", code: "POU" });
+  assert.equal(newDivision.status, 201, JSON.stringify(newDivision.data));
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: newDivision.data.id, species: "POULTRY", tag: "POU-1" }
+    }),
+    /division|permission|access/i
+  );
+  const prestigePoultry = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: newDivision.data.id, species: "POULTRY", tag: "POU-1" }
+    })
+  );
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_update_record", {
+      entity: "animal",
+      id: prestigePoultry.after.id,
+      values: { name: "Praise crossed a division" }
+    }),
+    /division|permission|access/i
+  );
+});
+
+test("cross-organisation access is denied even with a valid AI token", async () => {
+  const otherOrg = await db.organisation.create({ data: { name: "Second Farm", currency: "NGN" } });
+  const otherUser = await db.user.create({
+    data: {
+      orgId: otherOrg.id,
+      name: "Other Manager",
+      email: "other-manager@test.local",
+      passwordHash: await hash("other-manager-password-123"),
+      role: "OPERATIONS_MANAGER"
+    }
+  });
+  await db.aiAuthorization.create({
+    data: { userId: otherUser.id, orgId: otherOrg.id, scopes: [READ, WRITE], grantedById: prestigeId }
+  });
+  const otherCookie = createCookieClient(BASE);
+  const signedIn = await otherCookie.signIn("other-manager@test.local", "other-manager-password-123");
+  assert.equal(signedIn.authenticated, true);
+  const otherToken = await authorize(otherCookie, clients.other.client_id);
+  const who = expectToolOk(await call(otherToken.accessToken, "rhema_whoami"));
+  assert.equal(who.actor.id, otherUser.id);
+
+  expectToolError(
+    await call(otherToken.accessToken, "rhema_list_records", { entity: "animal", filters: { divisionId: rab.id } }),
+    /another organisation|access/i
+  );
+  expectToolError(
+    await call(otherToken.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "CROSS-ORG" }
+    }),
+    /another organisation|access/i
+  );
+  const all = expectToolOk(await call(otherToken.accessToken, "rhema_list_records", { entity: "animal" }));
+  assert.deepEqual(all, []);
+});
+
+test("bulk operations require a human confirmation, cannot be transferred and are one-time", async () => {
+  const prepared = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_bulk_operation", {
+      operations: [
+        { entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "BULK-1" } },
+        { entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "BULK-2" } }
+      ],
+      summary: "Two approved animals"
+    })
+  );
+  assert.equal(prepared.status, "PENDING");
+  assert.equal(prepared.preview.summary.create, 2);
+
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    }),
+    /human must review|confirm/i
+  );
+
+  const confirmed = await admin.json("POST", `/api/ai/pending/${prepared.id}/confirm`);
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.equal(confirmed.data.status, "CONFIRMED");
+
+  const transfer = await manager.json("POST", `/api/ai/pending/${prepared.id}/confirm`);
+  assert.equal(transfer.status, 403, "a confirmation cannot be transferred to another user");
+
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    }),
+    /another account|belongs/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: "0".repeat(64)
+    }),
+    /hash|does not match/i
+  );
+
+  const committed = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    })
+  );
+  assert.equal(committed.replayed, false);
+  assert.equal(await db.animal.count({ where: { tag: { in: ["BULK-1", "BULK-2"] } } }), 2);
+
+  const replay = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    })
+  );
+  assert.equal(replay.replayed, true);
+  assert.equal(await db.animal.count({ where: { tag: { in: ["BULK-1", "BULK-2"] } } }), 2);
+
+  const reuse = await admin.json("POST", `/api/ai/pending/${prepared.id}/confirm`);
+  assert.equal(reuse.status, 409);
+});
+
+test("expired confirmations and changed previews cannot commit", async () => {
+  const expired = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_bulk_operation", {
+      operations: [{ entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "EXPIRED-1" } }]
+    })
+  );
+  const expiredConfirm = await admin.json("POST", `/api/ai/pending/${expired.id}/confirm`);
+  assert.equal(expiredConfirm.status, 200);
+  await db.aiPendingOperation.update({
+    where: { id: expired.id },
+    data: { confirmationExpiresAt: new Date(Date.now() - 1000) }
+  });
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: expired.id,
+      previewHash: expired.previewHash
+    }),
+    /expired/i
+  );
+  assert.equal(await db.animal.count({ where: { tag: "EXPIRED-1" } }), 0);
+
+  const tampered = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_bulk_operation", {
+      operations: [{ entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "TAMPER-1" } }]
+    })
+  );
+  const tamperedConfirm = await admin.json("POST", `/api/ai/pending/${tampered.id}/confirm`);
+  assert.equal(tamperedConfirm.status, 200);
+  const preview = tampered.preview;
+  preview.rows[0].values.tag = "TAMPER-2";
+  await db.aiPendingOperation.update({ where: { id: tampered.id }, data: { preview } });
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: tampered.id,
+      previewHash: tampered.previewHash
+    }),
+    /changed after confirmation|does not match/i
+  );
+  assert.equal(await db.animal.count({ where: { tag: { in: ["TAMPER-1", "TAMPER-2"] } } }), 0);
+});
+
+test("Excel import: inspect, validate, confirm, commit and preserve provenance", async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Animals");
+  sheet.addRow(["divisionCode", "tag", "species", "sex", "name", "forSale"]);
+  sheet.addRow(["RAB", "IMP-1", "RABBIT", "FEMALE", "Imported One", true]);
+  sheet.addRow(["RAB", "", "RABBIT", "FEMALE", "Missing Tag", true]);
+  sheet.addRow(["RAB", "IMP-1", "RABBIT", "FEMALE", "Duplicate", true]);
+  sheet.addRow(["RAB", "AI-PC-1", "RABBIT", "FEMALE", "Existing", true]);
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+  const form = new FormData();
+  form.set("file", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "animals.xlsx");
+  form.set("entity", "animal");
+  form.set("idempotencyKey", "import-acceptance-1");
+  const uploadResponse = await fetch(`${BASE}/api/ai/imports`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}` },
+    body: form
+  });
+  const upload = await uploadResponse.json();
+  assert.equal(uploadResponse.status, 201, JSON.stringify(upload));
+
+  const inspection = expectToolOk(await call(tokens.prestigeClaude.accessToken, "rhema_inspect_import", { batchId: upload.batchId }));
+  assert.ok(inspection.sheets.some((item) => item.name === "Animals" && item.headers.includes("tag")));
+
+  const prepared = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_import", {
+      batchId: upload.batchId,
+      sheetName: "Animals",
+      mapping: {
+        divisionCode: "divisionCode",
+        tag: "tag",
+        species: "species",
+        sex: "sex",
+        name: "name",
+        forSale: "forSale"
+      }
+    })
+  );
+  assert.equal(prepared.preview.summary.create, 1);
+  assert.equal(prepared.preview.summary.skip, 1);
+  assert.equal(prepared.preview.summary.error, 2);
+
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    }),
+    /human must review|confirm/i
+  );
+
+  const confirmed = await admin.json("POST", `/api/ai/pending/${prepared.id}/confirm`);
+  assert.equal(confirmed.status, 200);
+  const committed = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    })
+  );
+  assert.equal(committed.replayed, false);
+  assert.equal(await db.animal.count({ where: { tag: "IMP-1" } }), 1);
+  assert.equal(await db.animal.count({ where: { tag: "" } }), 0);
+
+  const status = expectToolOk(await call(tokens.prestigeClaude.accessToken, "rhema_import_status", { batchId: upload.batchId }));
+  assert.equal(status.batch.status, "COMMITTED");
+  assert.equal(status.batch.originalFilename, "animals.xlsx");
+  assert.equal(status.batch.fileHash, upload.fileHash);
+  assert.equal(status.rows.filter((row) => row.status === "ERROR").length, 2);
+  assert.equal(status.rows.filter((row) => row.status === "SKIP").length, 1);
+  assert.ok(status.audit.some((event) => event.action === "ai.operation.commit"));
+
+  const files = readdirSync(app.importRoot).filter((name) => name.endsWith(".xlsx"));
+  assert.equal(files.length, 1, "the original workbook must be preserved");
+  const stored = readFileSync(`${app.importRoot}/${files[0]}`);
+  assert.equal(createHash("sha256").update(stored).digest("hex"), upload.fileHash);
+
+  const duplicateForm = new FormData();
+  duplicateForm.set("file", new Blob([buffer]), "animals.xlsx");
+  duplicateForm.set("entity", "animal");
+  duplicateForm.set("idempotencyKey", "import-acceptance-1");
+  const duplicateResponse = await fetch(`${BASE}/api/ai/imports`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}` },
+    body: duplicateForm
+  });
+  const duplicate = await duplicateResponse.json();
+  assert.equal(duplicate.replay, true);
+  assert.equal(duplicate.batchId, upload.batchId);
+  const duplicatePrepare = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_import", {
+      batchId: upload.batchId,
+      sheetName: "Animals",
+      mapping: { divisionCode: "divisionCode", tag: "tag", species: "species" }
+    })
+  );
+  assert.equal(duplicatePrepare.status, "COMMITTED");
+  assert.equal(await db.animal.count({ where: { tag: "IMP-1" } }), 1, "a duplicate import must not create another record");
+});
+
+test("revoking the AI-write grant after confirmation still blocks the commit", async () => {
+  const operator = await admin.json("POST", "/api/users", {
+    name: "Grant Race",
+    email: "grant-race@test.local",
+    password: "grant-race-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id]
+  });
+  assert.equal(operator.status, 201);
+  const grant = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: operator.data.id,
+    scopes: [READ, WRITE]
+  });
+  assert.equal(grant.status, 201);
+  const cookie = createCookieClient(BASE);
+  await cookie.signIn("grant-race@test.local", "grant-race-password-123");
+  const token = await authorize(cookie, clients.other.client_id);
+
+  const prepared = expectToolOk(
+    await call(token.accessToken, "rhema_prepare_bulk_operation", {
+      operations: [{ entity: "animal", action: "create", values: { divisionId: rab.id, species: "RABBIT", tag: "RACE-1" } }]
+    })
+  );
+  const confirmed = await cookie.json("POST", `/api/ai/pending/${prepared.id}/confirm`);
+  assert.equal(confirmed.status, 200);
+
+  const revoke = await admin.json("DELETE", `/api/admin/ai-authorizations/${operator.data.id}`);
+  assert.equal(revoke.status, 200);
+  expectToolOk(await call(token.accessToken, "rhema_whoami"));
+  expectToolError(
+    await call(token.accessToken, "rhema_confirm_pending_operation", {
+      pendingOperationId: prepared.id,
+      previewHash: prepared.previewHash
+    }),
+    /no longer active|forbidden|authorization/i
+  );
+  assert.equal(await db.animal.count({ where: { tag: "RACE-1" } }), 0);
+});
+
+test("inactive users and revoked grants are denied", async () => {
+  const inactive = await admin.json("POST", "/api/users", {
+    name: "Inactive Operator",
+    email: "inactive@test.local",
+    password: "inactive-test-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id]
+  });
+  assert.equal(inactive.status, 201);
+  const inactiveGrant = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: inactive.data.id,
+    scopes: [READ, WRITE]
+  });
+  assert.equal(inactiveGrant.status, 201);
+  const inactiveCookie = createCookieClient(BASE);
+  await inactiveCookie.signIn("inactive@test.local", "inactive-test-password-123");
+  const inactiveToken = await authorize(inactiveCookie, clients.other.client_id);
+  expectToolOk(await call(inactiveToken.accessToken, "rhema_whoami"));
+  await db.user.update({ where: { id: inactive.data.id }, data: { isActive: false } });
+  const denied = await mcp(inactiveToken.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(denied.status, 401);
+
+  const revoke = await admin.json("DELETE", `/api/admin/ai-authorizations/${praiseId}?revokeConnections=true`);
+  assert.equal(revoke.status, 200, JSON.stringify(revoke.data));
+  const revoked = await mcp(tokens.praiseClaude.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(revoked.status, 401);
+  const revokedWrite = await mcp(tokens.praiseChatgpt.accessToken, "tools/call", {
+    name: "rhema_create_record",
+    arguments: { entity: "animal", values: { divisionId: rab.id, species: "RABBIT", tag: "REVOKED-1" } }
+  });
+  assert.equal(revokedWrite.status, 401);
+  assert.equal(await db.animal.count({ where: { tag: "REVOKED-1" } }), 0);
+});
+
+test("regression: existing roles, normal workflows and read-only Daddy behaviour are preserved", async () => {
+  const users = await admin.json("GET", "/api/users");
+  assert.equal(users.status, 200);
+  assert.equal(users.data.find((user) => user.id === prestigeId).role, "ADMIN");
+  assert.equal(users.data.find((user) => user.id === praiseId).role, "OPERATIONS_MANAGER");
+  assert.equal(users.data.find((user) => user.id === daddyId).role, "EXECUTIVE");
+
+  const normal = await manager.json("POST", "/api/animals", {
+    divisionId: rab.id,
+    species: "RABBIT",
+    tag: "NORMAL-1",
+    ownerType: "COMPANY"
+  });
+  assert.equal(normal.status, 201, JSON.stringify(normal.data));
+  const normalAudit = await db.auditEvent.findFirstOrThrow({
+    where: { action: "animal.create", entityType: "Animal", entityId: normal.data.id }
+  });
+  assert.equal(normalAudit.source, null);
+  assert.equal(normalAudit.actorId, praiseId);
+
+  const daddyWrite = await daddyCookie.json("POST", "/api/animals", {
+    divisionId: rab.id,
+    species: "RABBIT",
+    tag: "NORMAL-DADDY"
+  });
+  assert.equal(daddyWrite.status, 403);
+  const daddyRead = await daddyCookie.json("GET", "/api/animals");
+  assert.equal(daddyRead.status, 200);
+});

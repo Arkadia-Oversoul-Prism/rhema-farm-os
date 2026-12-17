@@ -15,6 +15,11 @@ export async function assertDivisionAccess(
   divisionId: string,
   level: DivisionLevel = "READ"
 ): Promise<void> {
+  const division = await prisma.division.findUnique({ where: { id: divisionId }, select: { orgId: true } });
+  if (!division) throw new ApiError(404, "Division not found.");
+  if (actor.orgId && division.orgId !== actor.orgId) {
+    throw new ApiError(403, "The division belongs to another organisation.");
+  }
   if (hasOrgWideAccess(actor)) return;
   const access = await prisma.divisionAccess.findUnique({
     where: { userId_divisionId: { userId: actor.id, divisionId } }
@@ -24,11 +29,15 @@ export async function assertDivisionAccess(
   }
 }
 
-/** Returns null when the actor may see every division. */
+/** Returns null when the actor may see every division in a single-organisation fixture. */
 export async function visibleDivisionIds(actor: Actor): Promise<string[] | null> {
-  if (hasOrgWideAccess(actor)) return null;
+  if (hasOrgWideAccess(actor)) {
+    if (!actor.orgId) return null;
+    const rows = await prisma.division.findMany({ where: { orgId: actor.orgId }, select: { id: true } });
+    return rows.map((row) => row.id);
+  }
   const rows = await prisma.divisionAccess.findMany({
-    where: { userId: actor.id },
+    where: { userId: actor.id, division: actor.orgId ? { orgId: actor.orgId } : undefined },
     select: { divisionId: true }
   });
   return rows.map((row) => row.divisionId);

@@ -1,7 +1,7 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { hasCapability, type Actor } from "../permissions";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { sumByKind, toNumber } from "./common";
 
 function daysAgo(days: number): Date {
@@ -16,6 +16,12 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
   const ids = await visibleDivisionIds(actor);
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const scope = divisionId ? { divisionId } : divisionScope(ids);
+  const assetScope =
+    divisionId
+      ? { divisionId }
+      : ids !== null && hasOrgWideAccess(actor)
+        ? { OR: [{ divisionId: { in: ids } }, { divisionId: null }] }
+        : divisionScope(ids);
 
   const [divisions, animalsBySpecies, animalsByStatus, groups, units, activeCycles, cohorts, openIncidents, reports, unreviewedReports, tasks, pendingAssets, churchAssets, recentOrders] =
     await Promise.all([
@@ -50,8 +56,8 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       }),
       prisma.dailyReport.count({ where: { ...scope, status: "SUBMITTED" } }),
       prisma.task.findMany({ where: { ...scope, status: { in: ["OPEN", "IN_PROGRESS"] } }, orderBy: { dueAt: "asc" }, take: 10 }),
-      prisma.asset.count({ where: { ...scope, verificationStatus: "PENDING" } }),
-      prisma.asset.count({ where: { ...scope, ownerType: "CHURCH" } }),
+      prisma.asset.count({ where: { ...assetScope, verificationStatus: "PENDING" } }),
+      prisma.asset.count({ where: { ...assetScope, ownerType: "CHURCH" } }),
       prisma.order.findMany({
         where: {
           ...scope,

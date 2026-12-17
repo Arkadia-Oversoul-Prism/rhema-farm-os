@@ -17,7 +17,8 @@ export async function currentActor(): Promise<Actor | null> {
     name: user.name,
     role: user.role,
     canAccessRecipes: user.canAccessRecipes,
-    canAccessFinance: user.canAccessFinance
+    canAccessFinance: user.canAccessFinance,
+    orgId: user.orgId
   };
 }
 

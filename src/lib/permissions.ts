@@ -6,6 +6,8 @@ export type Actor = {
   role: Role;
   canAccessRecipes: boolean;
   canAccessFinance: boolean;
+  /** Present for real sessions and AI principals; omitted only by narrow unit fixtures. */
+  orgId?: string;
 };
 
 export type Capability =

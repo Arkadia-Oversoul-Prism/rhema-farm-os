@@ -53,6 +53,7 @@ export function prepareDatabase() {
 
 export function startApp({ port, env = {} } = {}) {
   const mediaRoot = mkdtempSync(join(tmpdir(), "rhema-media-"));
+  const importRoot = mkdtempSync(join(tmpdir(), "rhema-imports-"));
   const child = spawn("npx", ["next", "start", "-p", String(port)], {
     cwd: root,
     detached: true,
@@ -64,6 +65,7 @@ export function startApp({ port, env = {} } = {}) {
       AUTH_URL: `http://127.0.0.1:${port}`,
       AUTH_TRUST_HOST: "true",
       MEDIA_ROOT: mediaRoot,
+      IMPORT_ROOT: importRoot,
       ...env
     },
     stdio: ["ignore", "pipe", "pipe"]
@@ -74,6 +76,7 @@ export function startApp({ port, env = {} } = {}) {
   return {
     child,
     mediaRoot,
+    importRoot,
     getOutput: () => output,
     stop: () => {
       try {
@@ -82,6 +85,7 @@ export function startApp({ port, env = {} } = {}) {
         child.kill("SIGTERM");
       }
       rmSync(mediaRoot, { recursive: true, force: true });
+      rmSync(importRoot, { recursive: true, force: true });
     }
   };
 }

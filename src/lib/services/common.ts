@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "../db";
 import { ApiError, NotFoundError } from "../errors";
+import { currentTransaction, withTransaction } from "../transaction";
 
 const RETRYABLE = new Set(["P2034"]);
 
@@ -8,9 +8,11 @@ const RETRYABLE = new Set(["P2034"]);
 export async function withSerializable<T>(
   work: (tx: Prisma.TransactionClient) => Promise<T>
 ): Promise<T> {
+  const ambient = currentTransaction();
+  if (ambient) return work(ambient);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await prisma.$transaction(work, {
+      return await withTransaction(work, {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable
       });
     } catch (error) {

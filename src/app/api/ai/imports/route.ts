@@ -1,0 +1,66 @@
+import { ApiError } from "@/lib/errors";
+import { json, route } from "@/lib/http";
+import { requireActor } from "@/lib/session";
+import { assertAiWrite, resolveAiPrincipal } from "@/lib/ai/auth";
+import { maxImportBytes, sourceLabel } from "@/lib/ai/config";
+import { stageImportBatch } from "@/lib/services/imports";
+
+export const dynamic = "force-dynamic";
+
+export const POST = route(async (request) => {
+  const bearer = request.headers.get("authorization");
+  let actor;
+  let orgId: string | undefined;
+  let source = "web";
+  if (bearer) {
+    const principal = await resolveAiPrincipal(request);
+    await assertAiWrite(principal);
+    actor = principal.actor;
+    orgId = principal.orgId;
+    source = sourceLabel(principal.client.name);
+  } else {
+    actor = await requireActor();
+  }
+
+  const form = await request.formData();
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ApiError(400, "Attach an .xlsx workbook.");
+  if (!/\.xlsx$/i.test(file.name)) throw new ApiError(400, "Only .xlsx workbooks are accepted.");
+  if (file.size === 0) throw new ApiError(400, "The workbook is empty.");
+  if (file.size > maxImportBytes()) throw new ApiError(413, "The workbook is larger than the allowed size.");
+
+  const entity = form.get("entity");
+  const idempotencyKey = form.get("idempotencyKey");
+  const divisionId = form.get("divisionId");
+  if (typeof entity !== "string" || !entity) throw new ApiError(400, "entity is required.");
+  if (typeof idempotencyKey !== "string" || idempotencyKey.length < 8) {
+    throw new ApiError(400, "An idempotencyKey of at least 8 characters is required.");
+  }
+
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const result = await stageImportBatch(
+    actor,
+    buffer,
+    {
+      entity,
+      filename: file.name,
+      idempotencyKey,
+      divisionId: typeof divisionId === "string" && divisionId ? divisionId : undefined
+    },
+    orgId,
+    source
+  );
+
+  return json(
+    {
+      batchId: result.batch.id,
+      status: result.batch.status,
+      entity: result.batch.entityName,
+      filename: result.batch.originalFilename,
+      fileHash: result.batch.fileHash,
+      fileSize: result.batch.fileSize,
+      replay: result.replay
+    },
+    201
+  );
+});

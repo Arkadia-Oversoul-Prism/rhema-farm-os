@@ -7,7 +7,13 @@ export const authConfig = {
   callbacks: {
     authorized({ auth, request }) {
       const path = request.nextUrl.pathname;
-      if (path === "/login" || path.startsWith("/api/auth") || path === "/api/health") {
+      if (
+        path === "/login" ||
+        path.startsWith("/api/auth") ||
+        path === "/api/health" ||
+        path.startsWith("/.well-known/") ||
+        path.startsWith("/docs/")
+      ) {
         return true;
       }
       // API routes answer 401/403 themselves so clients get JSON, not a redirect.
