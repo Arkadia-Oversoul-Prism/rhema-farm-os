@@ -63,8 +63,9 @@ export async function stageImportBatch(
   const spec = importSpec(data.entity);
   const definition = entity(spec.entity);
   if (!definition.importable) throw new ApiError(400, "This entity cannot be imported.");
-  const org = orgId ?? (await actorOrgId(actor));
-  if (actor.orgId && actor.orgId !== org) {
+  const actorOrg = await actorOrgId(actor);
+  const org = orgId ?? actorOrg;
+  if (org !== actorOrg) {
     throw new ApiError(403, "The import belongs to another organisation.");
   }
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
@@ -125,7 +126,7 @@ export async function stageImportBatch(
 
 async function loadBatch(actor: Actor, batchId: string) {
   const batch = requireFound(await prisma.aiImportBatch.findUnique({ where: { id: batchId } }), "Import batch not found.");
-  if (actor.orgId && batch.orgId !== actor.orgId) {
+  if (batch.orgId !== (await actorOrgId(actor))) {
     throw new ApiError(403, "This import belongs to another organisation.");
   }
   if (batch.userId !== actor.id && !hasCapability(actor, "audit:read")) {
@@ -387,7 +388,7 @@ export async function prepareImportBatch(
   if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   const data = prepareInput.parse(input);
   const batch = requireFound(await prisma.aiImportBatch.findUnique({ where: { id: data.batchId } }), "Import batch not found.");
-  if (actor.orgId && actor.orgId !== context.orgId) {
+  if (context.orgId !== (await actorOrgId(actor))) {
     throw new ApiError(403, "The import belongs to another organisation.");
   }
   if (batch.userId !== actor.id) throw new ApiError(403, "This import belongs to another account.");

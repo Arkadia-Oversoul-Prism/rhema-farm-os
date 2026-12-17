@@ -86,9 +86,31 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
     }))
     .filter((order) => order.outstanding > 0.004);
 
+  const ingredientMovementWhere = hasOrgWideAccess(actor)
+    ? { orgId, ...(divisionId ? { divisionId } : {}) }
+    : {
+        orgId,
+        OR: [{ divisionId: { in: divisionId ? [divisionId] : ids ?? [] } }, { divisionId: null }]
+      };
   const ingredientRows = await prisma.ingredient.findMany({
-    where: actor.orgId ? { orgId: actor.orgId } : {},
-    select: { id: true, name: true, unit: true, reorderLevel: true, movements: { select: { kind: true, quantity: true } } }
+    where: {
+      orgId,
+      ...(hasOrgWideAccess(actor)
+        ? {}
+        : {
+            OR: [
+              { movements: { none: {} } },
+              { movements: { some: ingredientMovementWhere } }
+            ]
+          })
+    },
+    select: {
+      id: true,
+      name: true,
+      unit: true,
+      reorderLevel: true,
+      movements: { where: ingredientMovementWhere, select: { kind: true, quantity: true } }
+    }
   });
   const lowIngredients = ingredientRows
     .map((ingredient) => ({
@@ -105,7 +127,17 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       orgId,
       ...(hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } })
     },
-    select: { id: true, name: true, unit: true, movements: { select: { kind: true, quantity: true } } }
+    select: {
+      id: true,
+      name: true,
+      unit: true,
+      movements: {
+        where: hasOrgWideAccess(actor)
+          ? { orgId }
+          : { orgId, OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] },
+        select: { kind: true, quantity: true }
+      }
+    }
   });
   const finishedBalances = finishedGoods.map((good) => ({
     id: good.id,
@@ -126,7 +158,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
 
   const recentAudit = hasCapability(actor, "audit:read")
     ? await prisma.auditEvent.findMany({
-        where: actor.orgId ? { orgId: actor.orgId } : {},
+        where: { orgId },
         orderBy: { createdAt: "desc" },
         take: 10,
         include: { actor: { select: { name: true } } }

@@ -151,6 +151,7 @@ before(async () => {
     fs.writeFileSync(path.join(mediaSource, key), randomBytes(4096));
     await client.media.create({
       data: {
+        orgId: org.id,
         filename: `evidence-${index}.png`,
         mimeType: "image/png",
         size: 4096,

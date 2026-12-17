@@ -11,10 +11,12 @@ import type { Prisma } from "@prisma/client";
 async function ingredientBalance(
   tx: Prisma.TransactionClient,
   ingredientId: string,
+  orgId: string,
   divisionId?: string
 ): Promise<number> {
   const rows = await tx.stockMovement.findMany({
     where: {
+      orgId,
       ingredientId,
       ...(divisionId ? { OR: [{ divisionId }, { divisionId: null }] } : {})
     },
@@ -23,11 +25,6 @@ async function ingredientBalance(
   return sumByKind(rows, ["INGREDIENT_IN", "ADJUSTMENT"], ["INGREDIENT_OUT"]);
 }
 
-/**
- * Stock is visible when it belongs to a division the actor can read, or when it
- * is genuinely organisation-wide. A movement with no division is resolved
- * through its finished good, so indirect records cannot leak another division.
- */
 async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput> {
   const orgId = await actorOrgId(actor);
   if (hasOrgWideAccess(actor)) return { orgId };
@@ -35,17 +32,30 @@ async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhe
   return {
     orgId,
     OR: [
-      { divisionId: { in: ids } },
-      { divisionId: null, ingredientId: { not: null }, finishedGoodId: null },
-      { divisionId: null, finishedGood: { is: { divisionId: { in: ids } } } },
-      { divisionId: null, finishedGood: { is: { divisionId: null } } }
+      { divisionId: { in: ids ?? [] } },
+      { divisionId: null, finishedGoodId: null },
+      { divisionId: null, finishedGood: { divisionId: { in: ids ?? [] } } }
     ]
   };
 }
 
-export async function finishedGoodBalance(finishedGoodId: string): Promise<number> {
+export type FinishedGoodBalanceScope = {
+  orgId?: string;
+  divisionId?: string;
+  divisionIds?: string[];
+};
+
+export async function finishedGoodBalance(
+  finishedGoodId: string,
+  scope: FinishedGoodBalanceScope = {}
+): Promise<number> {
   const rows = await prisma.stockMovement.findMany({
-    where: { finishedGoodId },
+    where: {
+      finishedGoodId,
+      ...(scope.orgId ? { orgId: scope.orgId } : {}),
+      ...(scope.divisionId ? { divisionId: scope.divisionId } : {}),
+      ...(scope.divisionIds ? { OR: [{ divisionId: { in: scope.divisionIds } }, { divisionId: null }] } : {})
+    },
     select: { kind: true, quantity: true }
   });
   return sumByKind(rows, ["FINISHED_IN", "ADJUSTMENT"], ["FINISHED_OUT"]);
@@ -166,7 +176,7 @@ export async function recordIngredientStock(actor: Actor, input: unknown) {
 
   return withSerializable(async (tx) => {
     if (data.kind === "ADJUSTMENT" && data.quantity < 0) {
-      const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
+      const balance = await ingredientBalance(tx, ingredient.id, orgId, data.divisionId);
       if (balance + data.quantity < 0) throw new ApiError(400, "The adjustment would make stock negative.");
     }
     const movement = await tx.stockMovement.create({
@@ -316,7 +326,7 @@ export async function createBatch(actor: Actor, input: unknown) {
         await tx.ingredient.findFirst({ where: { id: line.ingredientId, orgId } }),
         "Ingredient not found."
       );
-      const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
+      const balance = await ingredientBalance(tx, ingredient.id, orgId, data.divisionId);
       if (balance < line.quantity) {
         throw new ApiError(400, `Not enough ${ingredient.name} in stock (${balance} ${ingredient.unit} available).`);
       }
@@ -456,18 +466,18 @@ export async function listFinishedGoods(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view finished stock.");
   const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
+  const scope: FinishedGoodBalanceScope = hasOrgWideAccess(actor)
+    ? { orgId }
+    : { orgId, divisionIds: ids ?? [] };
   const goods = await prisma.finishedGood.findMany({
-    where: {
-      orgId,
-      ...(ids === null ? {} : { OR: [{ divisionId: { in: ids } }, { divisionId: null }] })
-    },
+    where: hasOrgWideAccess(actor) ? { orgId } : { orgId, divisionId: { in: ids ?? [] } },
     orderBy: { name: "asc" },
     include: { product: true }
   });
   return Promise.all(
     goods.map(async (good) => ({
       ...good,
-      balance: await finishedGoodBalance(good.id)
+      balance: await finishedGoodBalance(good.id, scope)
     }))
   );
 }

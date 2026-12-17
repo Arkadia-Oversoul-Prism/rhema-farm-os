@@ -43,14 +43,19 @@ async function getTask(actor: Actor, id: string) {
 }
 
 async function getDailyReport(actor: Actor, id: string) {
+  const orgId = await actorOrgId(actor);
   const report = requireFound(
-    await prisma.dailyReport.findUnique({
-      where: { id },
-      include: { division: true, author: { select: { id: true, name: true } }, media: true }
+    await prisma.dailyReport.findFirst({
+      where: { id, division: { orgId } },
+      include: { division: true, author: { select: { id: true, name: true } }, media: { where: { orgId } } }
     }),
     "Report not found."
   );
   await scopedDivision(actor, report.divisionId);
+  if (!hasOrgWideAccess(actor)) {
+    const ids = new Set((await visibleDivisionIds(actor)) ?? []);
+    report.media = report.media.filter((item) => !item.divisionId || ids.has(item.divisionId));
+  }
   return report;
 }
 
@@ -194,13 +199,16 @@ async function getFinanceTransaction(actor: Actor, id: string) {
 }
 
 async function getRecipe(actor: Actor, id: string) {
-  return requireFound(
+  const orgId = await actorOrgId(actor);
+  const recipe = requireFound(
     await prisma.recipe.findFirst({
-      where: { id, orgId: await actorOrgId(actor) },
+      where: { id, orgId },
       include: { items: { include: { ingredient: true } } }
     }),
     "Recipe not found."
   );
+  if (recipe.items.some((item) => item.ingredient.orgId !== orgId)) throw new ApiError(404, "Recipe not found.");
+  return recipe;
 }
 
 async function getDivision(actor: Actor, id: string) {

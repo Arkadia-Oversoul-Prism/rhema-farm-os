@@ -1,5 +1,13 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { readFileSync } from "node:fs";
+import { assertSafeDatabaseTarget } from "./database-target";
+
+const MAPPING_TABLE = "_LegacyOrgMapping";
+const MAPPING_COLUMNS = [
+  { name: "tableName", dataType: "text", nullable: false },
+  { name: "recordId", dataType: "text", nullable: false },
+  { name: "orgId", dataType: "text", nullable: false }
+] as const;
 
 const MAPPING_TABLES = [
   "Supplier",
@@ -7,6 +15,7 @@ const MAPPING_TABLES = [
   "Recipe",
   "Customer",
   "AuditEvent",
+  "Media",
   "Asset",
   "FinishedGood",
   "Product",
@@ -112,6 +121,85 @@ async function existingOrg(tx: Prisma.TransactionClient, table: MappingTable, id
     id
   );
   return rows[0]?.orgId;
+}
+
+async function mappingTableExists(tx: Prisma.TransactionClient): Promise<boolean> {
+  const rows = await tx.$queryRawUnsafe<Array<{ name: string | null }>>(
+    `SELECT to_regclass('"_LegacyOrgMapping"')::text AS "name"`
+  );
+  return Boolean(rows[0]?.name);
+}
+
+async function validateMappingTable(tx: Prisma.TransactionClient): Promise<void> {
+  const columns = await tx.$queryRawUnsafe<Array<{ name: string; dataType: string; nullable: string }>>(
+    `SELECT column_name AS "name", data_type AS "dataType", is_nullable AS "nullable"
+       FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = '${MAPPING_TABLE}'
+      ORDER BY ordinal_position`
+  );
+  const expected = MAPPING_COLUMNS.map((column) => `${column.name}:${column.dataType}:${column.nullable ? "YES" : "NO"}`);
+  const actual = columns.map((column) => `${column.name}:${column.dataType}:${column.nullable}`);
+  if (actual.length !== expected.length || actual.some((column, index) => column !== expected[index])) {
+    throw new Error(
+      `"${MAPPING_TABLE}" does not have the expected structure (tableName/recordId/orgId TEXT NOT NULL); refusing to continue.`
+    );
+  }
+
+  const primaryKey = await tx.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT kcu.column_name AS "name"
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON kcu.constraint_name = tc.constraint_name
+        AND kcu.constraint_schema = tc.constraint_schema
+      WHERE tc.table_schema = current_schema()
+        AND tc.table_name = '${MAPPING_TABLE}'
+        AND tc.constraint_type = 'PRIMARY KEY'
+      ORDER BY kcu.ordinal_position`
+  );
+  if (primaryKey.map((row) => row.name).join(",") !== "tableName,recordId") {
+    throw new Error(`"${MAPPING_TABLE}" must have a primary key on (tableName, recordId); refusing to continue.`);
+  }
+
+  const unknownTables = await tx.$queryRawUnsafe<Array<{ tableName: string }>>(
+    `SELECT DISTINCT "tableName" FROM "${MAPPING_TABLE}" ORDER BY "tableName"`
+  );
+  for (const row of unknownTables) {
+    if (!MAPPING_TABLES.includes(row.tableName as MappingTable)) {
+      throw new Error(`"${MAPPING_TABLE}" contains an unsupported table name: ${row.tableName}.`);
+    }
+  }
+}
+
+async function ensureMappingTable(tx: Prisma.TransactionClient): Promise<void> {
+  if (!(await mappingTableExists(tx))) {
+    await tx.$executeRawUnsafe(
+      `CREATE TABLE "${MAPPING_TABLE}" (
+         "tableName" TEXT NOT NULL,
+         "recordId" TEXT NOT NULL,
+         "orgId" TEXT NOT NULL,
+         PRIMARY KEY ("tableName", "recordId")
+       )`
+    );
+  }
+  await validateMappingTable(tx);
+}
+
+async function mappingTableReport(tx: Prisma.TransactionClient) {
+  const rows = await tx.$queryRawUnsafe<Array<{ tableName: string; count: number }>>(
+    `SELECT "tableName", count(*)::int AS "count" FROM "${MAPPING_TABLE}" GROUP BY "tableName" ORDER BY "tableName"`
+  );
+  return {
+    total: rows.reduce((sum, row) => sum + Number(row.count), 0),
+    tables: Object.fromEntries(rows.map((row) => [row.tableName, Number(row.count)]))
+  };
+}
+
+async function cleanupMappingTable(tx: Prisma.TransactionClient) {
+  if (!(await mappingTableExists(tx))) {
+    return { status: "absent", table: MAPPING_TABLE, total: 0, tables: {} };
+  }
+  await validateMappingTable(tx);
+  return { status: "cleaned", table: MAPPING_TABLE, ...(await mappingTableReport(tx)) };
 }
 
 async function preflight(tx: Prisma.TransactionClient): Promise<PreflightRow[]> {
@@ -308,10 +396,13 @@ async function relationConflicts(tx: Prisma.TransactionClient): Promise<Prefligh
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.file && !args.cleanup) throw new Error("Provide --file <mapping.json>, --cleanup, or both.");
+  if (args.file && args.cleanup) throw new Error("Use --file or --cleanup, not both.");
+  if (!args.file && !args.cleanup) throw new Error("Provide --file <mapping.json> or --cleanup.");
+  const databaseUrl = process.env.DATABASE_URL;
+  assertSafeDatabaseTarget(databaseUrl, { operation: "legacy ownership reconciliation" });
   const mappings = args.file ? loadMappings(args.file) : [];
   const prisma = new PrismaClient();
-  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  const schema = new URL(databaseUrl as string).searchParams.get("schema");
 
   try {
     const report = await prisma.$transaction(
@@ -321,18 +412,17 @@ async function main() {
           await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${schema}"`);
         }
         if (args.cleanup) {
-          await tx.$executeRawUnsafe('DROP TABLE IF EXISTS "_LegacyOrgMapping"');
-          return { status: "cleaned", dryRun: !args.apply };
+          const cleanup = await cleanupMappingTable(tx);
+          if (!args.apply && cleanup.status !== "absent") {
+            throw new DryRunRollback({ ...cleanup, status: "would-clean", apply: false });
+          }
+          if (!args.apply) return { ...cleanup, apply: false };
+          if (cleanup.status === "absent") return { ...cleanup, apply: true };
+          await tx.$executeRawUnsafe(`DROP TABLE "${MAPPING_TABLE}"`);
+          return { ...cleanup, apply: true };
         }
 
-        await tx.$executeRawUnsafe(
-          `CREATE TABLE IF NOT EXISTS "_LegacyOrgMapping" (
-             "tableName" TEXT NOT NULL,
-             "recordId" TEXT NOT NULL,
-             "orgId" TEXT NOT NULL,
-             PRIMARY KEY ("tableName", "recordId")
-           )`
-        );
+        await ensureMappingTable(tx);
 
         const orgRows = await tx.$queryRawUnsafe<Array<{ id: string }>>(`SELECT "id" FROM "Organisation"`);
         const orgs = new Set(orgRows.map((row) => row.id));

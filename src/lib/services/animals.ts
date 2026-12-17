@@ -59,17 +59,25 @@ async function resolveBreed(
   return undefined;
 }
 
-async function validateParentage(species: string, sireId?: string, damId?: string) {
+async function validateParentage(species: string, sireId?: string, damId?: string, divisionId?: string) {
   if (sireId) {
     const sire = requireFound(await prisma.animal.findUnique({ where: { id: sireId } }), "Sire not found.");
     if (sire.species !== species) throw new ApiError(400, "The sire belongs to another species.");
     if (sire.sex === "FEMALE") throw new ApiError(400, "A sire must not be recorded as female.");
+    if (divisionId && sire.divisionId !== divisionId) throw new ApiError(400, "The sire belongs to another division.");
   }
   if (damId) {
     const dam = requireFound(await prisma.animal.findUnique({ where: { id: damId } }), "Dam not found.");
     if (dam.species !== species) throw new ApiError(400, "The dam belongs to another species.");
     if (dam.sex === "MALE") throw new ApiError(400, "A dam must not be recorded as male.");
+    if (divisionId && dam.divisionId !== divisionId) throw new ApiError(400, "The dam belongs to another division.");
   }
+}
+
+async function validateLitter(divisionId: string, litterId?: string) {
+  if (!litterId) return;
+  const litter = requireFound(await prisma.litter.findUnique({ where: { id: litterId } }), "Litter not found.");
+  if (litter.divisionId !== divisionId) throw new ApiError(400, "The litter belongs to another division.");
 }
 
 export async function createAnimal(actor: Actor, input: unknown) {
@@ -82,7 +90,8 @@ export async function createAnimal(actor: Actor, input: unknown) {
     if (location.divisionId !== data.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
   if (data.status === "SOLD") throw new ApiError(400, "Record sales through an order so the sale is traceable.");
-  await validateParentage(data.species, data.sireId, data.damId);
+  await validateParentage(data.species, data.sireId, data.damId, data.divisionId);
+  await validateLitter(data.divisionId, data.litterId);
 
   return withAudit(
     async (tx) => {
@@ -141,7 +150,8 @@ export async function updateAnimal(actor: Actor, animalId: string, input: unknow
     const location = requireFound(await prisma.location.findUnique({ where: { id: data.locationId } }), "Location not found.");
     if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
-  await validateParentage(animal.species, data.sireId, data.damId);
+  await validateParentage(animal.species, data.sireId, data.damId, animal.divisionId);
+  await validateLitter(animal.divisionId, data.litterId);
 
   return withAudit(
     async (tx) => {
@@ -194,7 +204,7 @@ export async function listAnimals(actor: Actor, filter: unknown = {}) {
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
 
-  return prisma.animal.findMany({
+  const animals = await prisma.animal.findMany({
     where: {
       ...(data.divisionId ? { divisionId: data.divisionId } : divisionScope(ids)),
       ...(data.species ? { species: data.species } : {}),
@@ -209,12 +219,17 @@ export async function listAnimals(actor: Actor, filter: unknown = {}) {
     include: {
       division: { select: { id: true, name: true } },
       breed: true,
-      location: { select: { id: true, name: true } }
+      location: { select: { id: true, name: true, divisionId: true } }
     }
   });
+  return animals.map((animal) => ({
+    ...animal,
+    location: animal.location && ids !== null && !ids.includes(animal.location.divisionId) ? null : animal.location
+  }));
 }
 
 export async function getAnimal(actor: Actor, animalId: string) {
+  const ids = await visibleDivisionIds(actor);
   const animal = await prisma.animal.findUnique({
     where: { id: animalId },
     include: {
@@ -224,13 +239,28 @@ export async function getAnimal(actor: Actor, animalId: string) {
       healthEvents: { orderBy: { occurredAt: "desc" } },
       movements: { orderBy: { occurredAt: "desc" } },
       litter: true,
-      siredOffspring: { select: { id: true, tag: true, name: true } },
-      damOffspring: { select: { id: true, tag: true, name: true } },
-      orderItems: { include: { order: { select: { id: true, orderNumber: true, status: true } } } }
+      siredOffspring: {
+        where: ids === null ? {} : { divisionId: { in: ids } },
+        select: { id: true, tag: true, name: true }
+      },
+      damOffspring: {
+        where: ids === null ? {} : { divisionId: { in: ids } },
+        select: { id: true, tag: true, name: true }
+      },
+      orderItems: {
+        where: ids === null ? {} : { order: { divisionId: { in: ids } } },
+        include: { order: { select: { id: true, orderNumber: true, status: true } } }
+      }
     }
   });
   const found = requireFound(animal, "Animal not found.");
   await assertDivisionAccess(actor, found.divisionId, "READ");
+  if (found.location && ids !== null && !ids.includes(found.location.divisionId)) {
+    found.location = null;
+  }
+  if (found.litter && ids !== null && !ids.includes(found.litter.divisionId)) {
+    found.litter = null;
+  }
   return found;
 }
 
@@ -287,9 +317,13 @@ export async function recordMovement(actor: Actor, animalId: string, input: unkn
   const animal = requireFound(await prisma.animal.findUnique({ where: { id: animalId } }), "Animal not found.");
   await assertDivisionAccess(actor, animal.divisionId, "WRITE");
   const data = movementInput.parse(input);
+  if (data.fromLocationId) {
+    const location = requireFound(await prisma.location.findUnique({ where: { id: data.fromLocationId } }), "Location not found.");
+    if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The source location belongs to another division.");
+  }
   if (data.toLocationId) {
     const location = requireFound(await prisma.location.findUnique({ where: { id: data.toLocationId } }), "Location not found.");
-    if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The location belongs to another division.");
+    if (location.divisionId !== animal.divisionId) throw new ApiError(400, "The destination location belongs to another division.");
   }
 
   return withAudit(
@@ -337,7 +371,7 @@ export async function createBreedingEvent(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to record breeding events.");
   const data = breedingInput.parse(input);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  await validateParentage(data.species, data.sireId, data.damId);
+  await validateParentage(data.species, data.sireId, data.damId, data.divisionId);
 
   return withAudit(
     (tx) =>
@@ -369,12 +403,16 @@ export async function createBreedingEvent(actor: Actor, input: unknown) {
 export async function listBreedingEvents(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
-  return prisma.breedingEvent.findMany({
+  const events = await prisma.breedingEvent.findMany({
     where: divisionId ? { divisionId } : divisionScope(ids),
     orderBy: { occurredAt: "desc" },
     take: 100,
     include: { litters: true }
   });
+  return events.map((event) => ({
+    ...event,
+    litters: ids === null ? event.litters : event.litters.filter((litter) => ids.includes(litter.divisionId))
+  }));
 }
 
 export const litterInput = z.object({
@@ -415,11 +453,26 @@ export async function createLitter(actor: Actor, input: unknown) {
   }
   if ((data.weaned ?? 0) > data.bornAlive) throw new ApiError(400, "Weaned cannot exceed born alive.");
 
+  if (data.breedingEventId) {
+    const event = requireFound(
+      await prisma.breedingEvent.findUnique({ where: { id: data.breedingEventId } }),
+      "Breeding event not found."
+    );
+    await assertDivisionAccess(actor, event.divisionId, "READ");
+    if (event.divisionId !== data.divisionId) {
+      throw new ApiError(400, "The breeding event belongs to another division.");
+    }
+  }
+
   let species: "RABBIT" | "DOG" | "FISH" | "POULTRY" | "OTHER" = "RABBIT";
   if (data.damId) {
     const dam = requireFound(await prisma.animal.findUnique({ where: { id: data.damId } }), "Dam not found.");
     species = dam.species;
     if (dam.divisionId !== data.divisionId) throw new ApiError(400, "The dam belongs to another division.");
+  }
+  if (data.sireId) {
+    const sire = requireFound(await prisma.animal.findUnique({ where: { id: data.sireId } }), "Sire not found.");
+    if (sire.divisionId !== data.divisionId) throw new ApiError(400, "The sire belongs to another division.");
   }
   if (data.puppies && data.puppies.length > data.bornAlive) {
     throw new ApiError(400, "More puppies were listed than were born alive.");

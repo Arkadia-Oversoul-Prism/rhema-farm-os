@@ -3,7 +3,7 @@ import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
 import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
-import { hasCapability, type Actor } from "../permissions";
+import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
 import { parseDate } from "../http";
 
@@ -84,10 +84,13 @@ export async function createTransaction(actor: Actor, input: unknown) {
 
   const evidenceIds = [...new Set(data.evidenceMediaIds ?? [])];
   if (evidenceIds.length > 0) {
-    const media = await prisma.media.findMany({ where: { id: { in: evidenceIds } } });
+    const media = await prisma.media.findMany({ where: { id: { in: evidenceIds }, orgId } });
     if (media.length !== evidenceIds.length) throw new ApiError(400, "One or more evidence files were not found.");
     if (media.some((item) => item.uploadedById !== actor.id)) {
       throw new ApiError(403, "You can only attach files you uploaded.");
+    }
+    if (data.divisionId && media.some((item) => item.divisionId && item.divisionId !== data.divisionId)) {
+      throw new ApiError(403, "An evidence file belongs to another division.");
     }
   }
 
@@ -144,6 +147,9 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
   const scope = hasOrgWideAccess(actor) ? { orgId } : { orgId, divisionId: { in: ids ?? [] } };
+  const evidenceWhere = hasOrgWideAccess(actor)
+    ? { orgId }
+    : { orgId, OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] };
 
   return prisma.transaction.findMany({
     where: {
@@ -167,7 +173,7 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
       category: true,
       account: true,
       recordedBy: { select: { id: true, name: true } },
-      evidence: true
+      evidence: { where: evidenceWhere }
     }
   });
 }
@@ -178,6 +184,7 @@ export const reviewInput = z.object({
 });
 
 export async function reviewTransaction(actor: Actor, transactionId: string, input: unknown) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   if (!hasCapability(actor, "asset:verify")) {
     throw new ApiError(403, "Only management can verify financial records.");
   }

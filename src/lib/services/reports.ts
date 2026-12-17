@@ -2,8 +2,8 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
-import { hasCapability, type Actor } from "../permissions";
+import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { requireFound, startOfDay, endOfDay } from "./common";
 import { parseDate } from "../http";
 
@@ -44,10 +44,14 @@ export async function createDailyReport(actor: Actor, input: unknown) {
     throw new ApiError(403, "You are not allowed to submit operational reports.");
   }
   const data = reportInput.parse(input);
+  const orgId = await actorOrgId(actor);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
 
   if (data.locationId) {
-    const location = requireFound(await prisma.location.findUnique({ where: { id: data.locationId } }), "Location not found.");
+    const location = requireFound(
+      await prisma.location.findFirst({ where: { id: data.locationId, division: { orgId } } }),
+      "Location not found."
+    );
     if (location.divisionId !== data.divisionId) throw new ApiError(400, "The location belongs to another division.");
   }
 
@@ -61,11 +65,14 @@ export async function createDailyReport(actor: Actor, input: unknown) {
   }
 
   if (mediaIds.length > 0) {
-    const media = await prisma.media.findMany({ where: { id: { in: mediaIds } } });
+    const media = await prisma.media.findMany({ where: { id: { in: mediaIds }, orgId } });
     if (media.length !== mediaIds.length) throw new ApiError(400, "One or more attachments were not found.");
     for (const item of media) {
       if (item.uploadedById !== actor.id) {
         throw new ApiError(403, "You can only attach files you uploaded.");
+      }
+      if (item.divisionId && item.divisionId !== data.divisionId) {
+        throw new ApiError(403, "An attachment belongs to another division.");
       }
     }
   }
@@ -116,6 +123,10 @@ export const reportFilter = z.object({
 export async function listDailyReports(actor: Actor, filter: unknown = {}) {
   const data = reportFilter.parse(filter);
   const ids = await visibleDivisionIds(actor);
+  const orgId = await actorOrgId(actor);
+  const mediaWhere = hasOrgWideAccess(actor)
+    ? { orgId }
+    : { orgId, OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] };
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
 
   const where = {
@@ -140,7 +151,7 @@ export async function listDailyReports(actor: Actor, filter: unknown = {}) {
       division: { select: { id: true, name: true } },
       location: { select: { id: true, name: true } },
       author: { select: { id: true, name: true } },
-      media: true
+      media: { where: mediaWhere }
     }
   });
 }
@@ -149,11 +160,21 @@ export async function reviewDailyReport(actor: Actor, reportId: string) {
   if (!hasCapability(actor, "reports:read:all")) {
     throw new ApiError(403, "Only management can review reports.");
   }
-  const report = requireFound(await prisma.dailyReport.findUnique({ where: { id: reportId } }), "Report not found.");
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
+  const orgId = await actorOrgId(actor);
+  const report = requireFound(
+    await prisma.dailyReport.findFirst({
+      where: { id: reportId, division: { orgId } },
+      include: { division: { select: { orgId: true } } }
+    }),
+    "Report not found."
+  );
+  await assertDivisionAccess(actor, report.divisionId, "WRITE");
   return withAudit(
     (tx) => tx.dailyReport.update({ where: { id: report.id }, data: { status: "REVIEWED" } }),
     (updated) => ({
       actorId: actor.id,
+      orgId: report.division.orgId,
       action: "daily_report.review",
       entityType: "DailyReport",
       entityId: report.id,
@@ -173,7 +194,11 @@ export const taskInput = z.object({
 export async function createTask(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to create tasks.");
   const data = taskInput.parse(input);
+  const orgId = await actorOrgId(actor);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  if (data.assignedToId) {
+    requireFound(await prisma.user.findFirst({ where: { id: data.assignedToId, orgId } }), "Assignee not found.");
+  }
   return withAudit(
     (tx) =>
       tx.task.create({
@@ -212,6 +237,7 @@ export async function listTasks(actor: Actor, divisionId?: string) {
 }
 
 export async function completeTask(actor: Actor, taskId: string) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   const task = requireFound(await prisma.task.findUnique({ where: { id: taskId } }), "Task not found.");
   await assertDivisionAccess(actor, task.divisionId, "WRITE");
   return withAudit(

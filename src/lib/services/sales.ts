@@ -293,6 +293,14 @@ export async function getOrder(actor: Actor, orderId: string) {
   const found = requireFound(order, "Order not found.");
   await assertDivisionAccess(actor, found.divisionId, "READ");
   if (found.customer.orgId !== (await actorOrgId(actor))) throw new ApiError(404, "Order not found.");
+  if (!hasOrgWideAccess(actor)) {
+    const ids = new Set((await visibleDivisionIds(actor)) ?? []);
+    found.items = found.items.map((item) => ({
+      ...item,
+      product:
+        item.product && (!item.product.divisionId || ids.has(item.product.divisionId)) ? item.product : null
+    }));
+  }
   return found;
 }
 
@@ -400,6 +408,9 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
   for (const item of order.items) {
     if (item.animalId) {
       const animal = requireFound(await tx.animal.findUnique({ where: { id: item.animalId } }), "Animal not found.");
+      if (animal.divisionId !== order.divisionId) {
+        throw new ApiError(409, "An animal on this order belongs to another division.");
+      }
       if (animal.status === "SOLD") throw new ApiError(409, "An animal on this order has already been sold.");
       if (animal.status === "DECEASED") throw new ApiError(409, "An animal on this order is recorded as deceased.");
       await tx.animal.update({ where: { id: animal.id }, data: { status: "SOLD", forSale: false } });
@@ -413,7 +424,16 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
       });
     }
     if (item.cohortId) {
-      const cohort = requireFound(await tx.fishCohort.findUnique({ where: { id: item.cohortId } }), "Cohort not found.");
+      const cohort = requireFound(
+        await tx.fishCohort.findUnique({
+          where: { id: item.cohortId },
+          include: { cycle: { include: { unit: true } } }
+        }),
+        "Cohort not found."
+      );
+      if (cohort.cycle.unit.divisionId !== order.divisionId) {
+        throw new ApiError(409, "A cohort on this order belongs to another division.");
+      }
       const quantity = toNumber(item.quantity);
       if (quantity > cohort.currentQuantity) throw new ApiError(409, "The cohort no longer has enough stock.");
       await tx.fishCohort.update({
@@ -436,7 +456,7 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
         const finishedGoodId = product.finishedGood?.id;
         if (!finishedGoodId) throw new ApiError(409, "This product has no linked finished stock.");
         const movements = await tx.stockMovement.findMany({
-          where: { finishedGoodId },
+          where: { finishedGoodId, orgId: order.division.orgId, divisionId: order.divisionId },
           select: { kind: true, quantity: true }
         });
         const balance = movements.reduce((total, row) => {
@@ -538,6 +558,9 @@ export async function cancelOrder(actor: Actor, orderId: string) {
     for (const item of order.items) {
       if (item.animalId) {
         const animal = await tx.animal.findUnique({ where: { id: item.animalId } });
+        if (animal && animal.divisionId !== order.divisionId) {
+          throw new ApiError(409, "An animal on this order belongs to another division.");
+        }
         if (animal?.status === "RESERVED") {
           await tx.animal.update({ where: { id: animal.id }, data: { status: "AVAILABLE" } });
         }

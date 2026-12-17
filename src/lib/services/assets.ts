@@ -3,7 +3,7 @@ import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
 import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
-import { hasCapability, type Actor } from "../permissions";
+import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
 
@@ -158,6 +158,7 @@ export const verificationInput = z.object({
 });
 
 export async function verifyAsset(actor: Actor, assetId: string, input: unknown) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   if (!hasCapability(actor, "asset:verify")) throw new ApiError(403, "Only management can verify ownership.");
   const data = verificationInput.parse(input);
   if (data.verificationStatus !== "PENDING" && !data.note) {

@@ -222,6 +222,7 @@ model Organisation {
   finishedGoods       FinishedGood[]
   transactions        Transaction[]
   stockMovements      StockMovement[]
+  media               Media[]
 }
 
 model Division {
@@ -349,6 +350,8 @@ model AssetUseAgreement {
 
 model Media {
   id           String        @id @default(cuid())
+  orgId        String
+  org          Organisation  @relation(fields: [orgId], references: [id], onDelete: Restrict)
   filename     String
   mimeType     String
   size         Int
@@ -362,7 +365,7 @@ model Media {
   dailyReports DailyReport[]
   transactions Transaction[]
 
-  @@index([divisionId])
+  @@index([orgId, divisionId])
 }
 
 model Breed {

@@ -20,7 +20,6 @@ const baseMigrations = [
   "20261217014018_ai_governance"
 ];
 const securityMigration = "20261217050000_ai_governance_security";
-const orgMigration = "20261217060000_org_ownership";
 const schemas = [];
 let tempDir;
 
@@ -206,7 +205,6 @@ test("complete mapping is applied and the migrations succeed", () => {
   assert.match(result.stdout, /"status": "ok"/);
   assert.equal(sql(schema, `SELECT "orgId" FROM "_LegacyOrgMapping" WHERE "recordId" = 'sup_2'`), "org_b");
   applyMigration(schema, securityMigration);
-  applyMigration(schema, orgMigration);
   assert.equal(sql(schema, `SELECT "orgId" FROM "Supplier" WHERE "id" = 'sup_1'`), "org_a");
   assert.equal(sql(schema, `SELECT "orgId" FROM "Supplier" WHERE "id" = 'sup_2'`), "org_b");
 });

@@ -1,4 +1,5 @@
 import { prisma } from "../db";
+import { visibleDivisionIds } from "../access";
 import { isReadOnly, type Actor } from "../permissions";
 import { AI_SCOPE_READ, AI_SCOPE_WRITE, isTrustedClient, issuer, mcpResourceUrl, tokenSecret } from "./config";
 import { TokenError, verifyAccessToken } from "./tokens";
@@ -159,10 +160,15 @@ export async function aiAuthorizationFor(userId: string, orgId?: string) {
 }
 
 export async function principalSummary(principal: AiPrincipal) {
+  const visibleIds = await visibleDivisionIds(principal.actor);
   const [authorization, divisions] = await Promise.all([
     aiAuthorizationFor(principal.actor.id, principal.orgId),
     prisma.division.findMany({
-      where: { orgId: principal.orgId, isActive: true },
+      where: {
+        orgId: principal.orgId,
+        isActive: true,
+        ...(visibleIds === null ? {} : { id: { in: visibleIds } })
+      },
       select: { id: true, name: true, code: true },
       orderBy: { name: "asc" }
     })
@@ -171,7 +177,7 @@ export async function principalSummary(principal: AiPrincipal) {
     principal.actor.role === "ADMIN" || principal.actor.role === "EXECUTIVE"
       ? null
       : await prisma.divisionAccess.findMany({
-          where: { userId: principal.actor.id },
+          where: { userId: principal.actor.id, division: { orgId: principal.orgId } },
           select: { divisionId: true, level: true }
         });
   return {

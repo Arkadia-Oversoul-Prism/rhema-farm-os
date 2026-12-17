@@ -1,13 +1,15 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess } from "../access";
-import { hasCapability, type Actor } from "../permissions";
+import { actorOrgId, assertDivisionAccess } from "../access";
+import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { deleteStored, readStored, saveUpload } from "../storage";
 
 export async function createMedia(actor: Actor, file: File | null, divisionId?: string | null) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   if (!file || typeof file === "string") throw new ApiError(400, "Attach a file to upload.");
+  const orgId = await actorOrgId(actor);
   if (divisionId) {
     await assertDivisionAccess(actor, divisionId, "WRITE");
   } else if (!hasCapability(actor, "org:manage")) {
@@ -20,6 +22,7 @@ export async function createMedia(actor: Actor, file: File | null, divisionId?: 
       (tx) =>
         tx.media.create({
           data: {
+            orgId,
             filename: stored.filename,
             mimeType: stored.mimeType,
             size: stored.size,
@@ -45,7 +48,10 @@ export async function createMedia(actor: Actor, file: File | null, divisionId?: 
 }
 
 export async function getMedia(actor: Actor, mediaId: string) {
-  const media = requireFound(await prisma.media.findUnique({ where: { id: mediaId } }), "Media not found.");
+  const media = requireFound(
+    await prisma.media.findFirst({ where: { id: mediaId, orgId: await actorOrgId(actor) } }),
+    "Media not found."
+  );
   if (media.divisionId) {
     await assertDivisionAccess(actor, media.divisionId, "READ");
   } else if (media.uploadedById !== actor.id && !hasCapability(actor, "audit:read")) {
