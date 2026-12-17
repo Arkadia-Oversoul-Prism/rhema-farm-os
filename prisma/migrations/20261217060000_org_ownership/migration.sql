@@ -13,7 +13,50 @@ DECLARE
   org_count integer;
   sole_org text;
   unresolved integer;
+  conflict_ids text;
 BEGIN
+  IF to_regclass('"_LegacyOrgMapping"') IS NOT NULL THEN
+    UPDATE "Asset" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Asset' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "FinishedGood" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'FinishedGood' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "Product" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Product' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "StockMovement" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'StockMovement' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "Transaction" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Transaction' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+
+    IF EXISTS (
+      SELECT 1 FROM "Asset" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Asset' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "FinishedGood" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'FinishedGood' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "Product" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Product' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "StockMovement" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'StockMovement' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "Transaction" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Transaction' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) THEN
+      RAISE EXCEPTION 'Legacy ownership mapping conflicts with existing ownership. Reconcile the mapping table before migrating.';
+    END IF;
+  END IF;
+
   SELECT count(*), min("id") INTO org_count, sole_org FROM "Organisation";
 
   -- Reject records whose existing relations point at different organisations.
@@ -142,6 +185,286 @@ BEGIN
     FROM "FinishedGood" fg WHERE sm."finishedGoodId" = fg."id" AND fg."orgId" IS NOT NULL AND sm."orgId" IS NULL;
   UPDATE "StockMovement" sm SET "orgId" = u."orgId"
     FROM "User" u WHERE sm."recordedById" = u."id" AND sm."orgId" IS NULL;
+
+  -- Every relation that can expose another organisation's record must agree
+  -- with the resolved owner. Diagnostics include the affected primary keys.
+  IF EXISTS (
+    SELECT 1 FROM "Asset" a
+    LEFT JOIN "Division" d ON d."id" = a."divisionId"
+    LEFT JOIN "Location" l ON l."id" = a."locationId"
+    LEFT JOIN "Division" ld ON ld."id" = l."divisionId"
+    LEFT JOIN "User" u ON u."id" = a."createdById"
+    WHERE a."orgId" IS NOT NULL AND (
+      (d."orgId" IS NOT NULL AND a."orgId" <> d."orgId") OR
+      (ld."orgId" IS NOT NULL AND a."orgId" <> ld."orgId") OR
+      (u."orgId" IS NOT NULL AND a."orgId" <> u."orgId")
+    )
+  ) THEN
+    SELECT string_agg(DISTINCT a."id", ', ') INTO conflict_ids
+      FROM "Asset" a
+      LEFT JOIN "Division" d ON d."id" = a."divisionId"
+      LEFT JOIN "Location" l ON l."id" = a."locationId"
+      LEFT JOIN "Division" ld ON ld."id" = l."divisionId"
+      LEFT JOIN "User" u ON u."id" = a."createdById"
+      WHERE a."orgId" IS NOT NULL AND (
+        (d."orgId" IS NOT NULL AND a."orgId" <> d."orgId") OR
+        (ld."orgId" IS NOT NULL AND a."orgId" <> ld."orgId") OR
+        (u."orgId" IS NOT NULL AND a."orgId" <> u."orgId")
+      );
+    RAISE EXCEPTION 'Asset rows cross organisations (division, location or creator): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Product" p
+    LEFT JOIN "Division" d ON d."id" = p."divisionId"
+    LEFT JOIN "FinishedGood" fg ON fg."productId" = p."id"
+    LEFT JOIN "OrderItem" oi ON oi."productId" = p."id"
+    LEFT JOIN "Order" o ON o."id" = oi."orderId"
+    LEFT JOIN "Division" od ON od."id" = o."divisionId"
+    WHERE p."orgId" IS NOT NULL AND (
+      (d."orgId" IS NOT NULL AND p."orgId" <> d."orgId") OR
+      (fg."orgId" IS NOT NULL AND p."orgId" <> fg."orgId") OR
+      (od."orgId" IS NOT NULL AND p."orgId" <> od."orgId")
+    )
+  ) THEN
+    SELECT string_agg(DISTINCT p."id", ', ') INTO conflict_ids
+      FROM "Product" p
+      LEFT JOIN "Division" d ON d."id" = p."divisionId"
+      LEFT JOIN "FinishedGood" fg ON fg."productId" = p."id"
+      LEFT JOIN "OrderItem" oi ON oi."productId" = p."id"
+      LEFT JOIN "Order" o ON o."id" = oi."orderId"
+      LEFT JOIN "Division" od ON od."id" = o."divisionId"
+      WHERE p."orgId" IS NOT NULL AND (
+        (d."orgId" IS NOT NULL AND p."orgId" <> d."orgId") OR
+        (fg."orgId" IS NOT NULL AND p."orgId" <> fg."orgId") OR
+        (od."orgId" IS NOT NULL AND p."orgId" <> od."orgId")
+      );
+    RAISE EXCEPTION 'Product rows cross organisations (division, finished good or order): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "FinishedGood" fg
+    LEFT JOIN "Division" d ON d."id" = fg."divisionId"
+    LEFT JOIN "Product" p ON p."id" = fg."productId"
+    LEFT JOIN "StockMovement" sm ON sm."finishedGoodId" = fg."id"
+    LEFT JOIN "Division" sd ON sd."id" = sm."divisionId"
+    WHERE fg."orgId" IS NOT NULL AND (
+      (d."orgId" IS NOT NULL AND fg."orgId" <> d."orgId") OR
+      (p."orgId" IS NOT NULL AND fg."orgId" <> p."orgId") OR
+      (sd."orgId" IS NOT NULL AND fg."orgId" <> sd."orgId")
+    )
+  ) THEN
+    SELECT string_agg(DISTINCT fg."id", ', ') INTO conflict_ids
+      FROM "FinishedGood" fg
+      LEFT JOIN "Division" d ON d."id" = fg."divisionId"
+      LEFT JOIN "Product" p ON p."id" = fg."productId"
+      LEFT JOIN "StockMovement" sm ON sm."finishedGoodId" = fg."id"
+      LEFT JOIN "Division" sd ON sd."id" = sm."divisionId"
+      WHERE fg."orgId" IS NOT NULL AND (
+        (d."orgId" IS NOT NULL AND fg."orgId" <> d."orgId") OR
+        (p."orgId" IS NOT NULL AND fg."orgId" <> p."orgId") OR
+        (sd."orgId" IS NOT NULL AND fg."orgId" <> sd."orgId")
+      );
+    RAISE EXCEPTION 'Finished-good rows cross organisations (division, product or movement): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "StockMovement" sm
+    LEFT JOIN "Division" d ON d."id" = sm."divisionId"
+    LEFT JOIN "Ingredient" i ON i."id" = sm."ingredientId"
+    LEFT JOIN "FinishedGood" fg ON fg."id" = sm."finishedGoodId"
+    LEFT JOIN "User" u ON u."id" = sm."recordedById"
+    WHERE sm."orgId" IS NOT NULL AND (
+      (d."orgId" IS NOT NULL AND sm."orgId" <> d."orgId") OR
+      (i."orgId" IS NOT NULL AND sm."orgId" <> i."orgId") OR
+      (fg."orgId" IS NOT NULL AND sm."orgId" <> fg."orgId") OR
+      (u."orgId" IS NOT NULL AND sm."orgId" <> u."orgId")
+    )
+  ) THEN
+    SELECT string_agg(DISTINCT sm."id", ', ') INTO conflict_ids
+      FROM "StockMovement" sm
+      LEFT JOIN "Division" d ON d."id" = sm."divisionId"
+      LEFT JOIN "Ingredient" i ON i."id" = sm."ingredientId"
+      LEFT JOIN "FinishedGood" fg ON fg."id" = sm."finishedGoodId"
+      LEFT JOIN "User" u ON u."id" = sm."recordedById"
+      WHERE sm."orgId" IS NOT NULL AND (
+        (d."orgId" IS NOT NULL AND sm."orgId" <> d."orgId") OR
+        (i."orgId" IS NOT NULL AND sm."orgId" <> i."orgId") OR
+        (fg."orgId" IS NOT NULL AND sm."orgId" <> fg."orgId") OR
+        (u."orgId" IS NOT NULL AND sm."orgId" <> u."orgId")
+      );
+    RAISE EXCEPTION 'Stock-movement rows cross organisations (division, ingredient, finished good or recorder): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Transaction" t
+    LEFT JOIN "Division" d ON d."id" = t."divisionId"
+    LEFT JOIN "User" u ON u."id" = t."recordedById"
+    LEFT JOIN "Order" o ON o."id" = t."orderId"
+    LEFT JOIN "Division" od ON od."id" = o."divisionId"
+    LEFT JOIN "Customer" c ON c."id" = t."customerId"
+    LEFT JOIN "Supplier" s ON s."id" = t."supplierId"
+    WHERE t."orgId" IS NOT NULL AND (
+      (d."orgId" IS NOT NULL AND t."orgId" <> d."orgId") OR
+      (u."orgId" IS NOT NULL AND t."orgId" <> u."orgId") OR
+      (od."orgId" IS NOT NULL AND t."orgId" <> od."orgId") OR
+      (c."orgId" IS NOT NULL AND t."orgId" <> c."orgId") OR
+      (s."orgId" IS NOT NULL AND t."orgId" <> s."orgId")
+    )
+  ) THEN
+    SELECT string_agg(DISTINCT t."id", ', ') INTO conflict_ids
+      FROM "Transaction" t
+      LEFT JOIN "Division" d ON d."id" = t."divisionId"
+      LEFT JOIN "User" u ON u."id" = t."recordedById"
+      LEFT JOIN "Order" o ON o."id" = t."orderId"
+      LEFT JOIN "Division" od ON od."id" = o."divisionId"
+      LEFT JOIN "Customer" c ON c."id" = t."customerId"
+      LEFT JOIN "Supplier" s ON s."id" = t."supplierId"
+      WHERE t."orgId" IS NOT NULL AND (
+        (d."orgId" IS NOT NULL AND t."orgId" <> d."orgId") OR
+        (u."orgId" IS NOT NULL AND t."orgId" <> u."orgId") OR
+        (od."orgId" IS NOT NULL AND t."orgId" <> od."orgId") OR
+        (c."orgId" IS NOT NULL AND t."orgId" <> c."orgId") OR
+        (s."orgId" IS NOT NULL AND t."orgId" <> s."orgId")
+      );
+    RAISE EXCEPTION 'Transaction rows cross organisations (division, recorder, order, customer or supplier): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Order" o
+    JOIN "Division" d ON d."id" = o."divisionId"
+    JOIN "Customer" c ON c."id" = o."customerId"
+    WHERE c."orgId" IS NOT NULL AND d."orgId" <> c."orgId"
+  ) THEN
+    SELECT string_agg(o."id", ', ') INTO conflict_ids
+      FROM "Order" o
+      JOIN "Division" d ON d."id" = o."divisionId"
+      JOIN "Customer" c ON c."id" = o."customerId"
+      WHERE c."orgId" IS NOT NULL AND d."orgId" <> c."orgId";
+    RAISE EXCEPTION 'Order rows cross organisations (division and customer): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "ProductionBatch" pb
+    JOIN "Division" d ON d."id" = pb."divisionId"
+    LEFT JOIN "Recipe" r ON r."id" = pb."recipeId"
+    LEFT JOIN "User" u ON u."id" = pb."responsibleUserId"
+    LEFT JOIN "BatchIngredient" bi ON bi."batchId" = pb."id"
+    LEFT JOIN "Ingredient" i ON i."id" = bi."ingredientId"
+    WHERE (r."orgId" IS NOT NULL AND d."orgId" <> r."orgId")
+       OR (u."orgId" IS NOT NULL AND d."orgId" <> u."orgId")
+       OR (i."orgId" IS NOT NULL AND d."orgId" <> i."orgId")
+  ) THEN
+    SELECT string_agg(DISTINCT pb."id", ', ') INTO conflict_ids
+      FROM "ProductionBatch" pb
+      JOIN "Division" d ON d."id" = pb."divisionId"
+      LEFT JOIN "Recipe" r ON r."id" = pb."recipeId"
+      LEFT JOIN "User" u ON u."id" = pb."responsibleUserId"
+      LEFT JOIN "BatchIngredient" bi ON bi."batchId" = pb."id"
+      LEFT JOIN "Ingredient" i ON i."id" = bi."ingredientId"
+      WHERE (r."orgId" IS NOT NULL AND d."orgId" <> r."orgId")
+         OR (u."orgId" IS NOT NULL AND d."orgId" <> u."orgId")
+         OR (i."orgId" IS NOT NULL AND d."orgId" <> i."orgId");
+    RAISE EXCEPTION 'Production-batch rows cross organisations (division, recipe, responsible user or ingredient): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "OrderItem" oi
+    JOIN "Order" o ON o."id" = oi."orderId"
+    JOIN "Division" d ON d."id" = o."divisionId"
+    LEFT JOIN "Product" p ON p."id" = oi."productId"
+    LEFT JOIN "Animal" a ON a."id" = oi."animalId"
+    LEFT JOIN "Division" ad ON ad."id" = a."divisionId"
+    LEFT JOIN "FishCohort" fc ON fc."id" = oi."cohortId"
+    LEFT JOIN "AquacultureCycle" ac ON ac."id" = fc."cycleId"
+    LEFT JOIN "AquacultureUnit" au ON au."id" = ac."unitId"
+    LEFT JOIN "Division" aud ON aud."id" = au."divisionId"
+    WHERE (p."orgId" IS NOT NULL AND d."orgId" <> p."orgId")
+       OR (ad."orgId" IS NOT NULL AND d."orgId" <> ad."orgId")
+       OR (aud."orgId" IS NOT NULL AND d."orgId" <> aud."orgId")
+  ) THEN
+    SELECT string_agg(DISTINCT oi."id", ', ') INTO conflict_ids
+      FROM "OrderItem" oi
+      JOIN "Order" o ON o."id" = oi."orderId"
+      JOIN "Division" d ON d."id" = o."divisionId"
+      LEFT JOIN "Product" p ON p."id" = oi."productId"
+      LEFT JOIN "Animal" a ON a."id" = oi."animalId"
+      LEFT JOIN "Division" ad ON ad."id" = a."divisionId"
+      LEFT JOIN "FishCohort" fc ON fc."id" = oi."cohortId"
+      LEFT JOIN "AquacultureCycle" ac ON ac."id" = fc."cycleId"
+      LEFT JOIN "AquacultureUnit" au ON au."id" = ac."unitId"
+      LEFT JOIN "Division" aud ON aud."id" = au."divisionId"
+      WHERE (p."orgId" IS NOT NULL AND d."orgId" <> p."orgId")
+         OR (ad."orgId" IS NOT NULL AND d."orgId" <> ad."orgId")
+         OR (aud."orgId" IS NOT NULL AND d."orgId" <> aud."orgId");
+    RAISE EXCEPTION 'Order-item rows cross organisations (order, product, animal or cohort): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "DailyReport" dr
+    JOIN "Division" d ON d."id" = dr."divisionId"
+    LEFT JOIN "User" u ON u."id" = dr."authorId"
+    LEFT JOIN "Location" l ON l."id" = dr."locationId"
+    LEFT JOIN "Division" ld ON ld."id" = l."divisionId"
+    WHERE (u."orgId" IS NOT NULL AND d."orgId" <> u."orgId")
+       OR (ld."orgId" IS NOT NULL AND d."orgId" <> ld."orgId")
+  ) THEN
+    SELECT string_agg(DISTINCT dr."id", ', ') INTO conflict_ids
+      FROM "DailyReport" dr
+      JOIN "Division" d ON d."id" = dr."divisionId"
+      LEFT JOIN "User" u ON u."id" = dr."authorId"
+      LEFT JOIN "Location" l ON l."id" = dr."locationId"
+      LEFT JOIN "Division" ld ON ld."id" = l."divisionId"
+      WHERE (u."orgId" IS NOT NULL AND d."orgId" <> u."orgId")
+         OR (ld."orgId" IS NOT NULL AND d."orgId" <> ld."orgId");
+    RAISE EXCEPTION 'Daily-report rows cross organisations (division, author or location): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Animal" a
+    JOIN "Division" d ON d."id" = a."divisionId"
+    JOIN "Location" l ON l."id" = a."locationId"
+    JOIN "Division" ld ON ld."id" = l."divisionId"
+    WHERE d."orgId" <> ld."orgId"
+  ) THEN
+    SELECT string_agg(a."id", ', ') INTO conflict_ids
+      FROM "Animal" a
+      JOIN "Division" d ON d."id" = a."divisionId"
+      JOIN "Location" l ON l."id" = a."locationId"
+      JOIN "Division" ld ON ld."id" = l."divisionId"
+      WHERE d."orgId" <> ld."orgId";
+    RAISE EXCEPTION 'Animal rows reference a location in another organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Payment" p
+    JOIN "Order" o ON o."id" = p."orderId"
+    JOIN "Division" d ON d."id" = o."divisionId"
+    JOIN "User" u ON u."id" = p."recordedById"
+    WHERE d."orgId" <> u."orgId"
+  ) OR EXISTS (
+    SELECT 1 FROM "Delivery" p
+    JOIN "Order" o ON o."id" = p."orderId"
+    JOIN "Division" d ON d."id" = o."divisionId"
+    JOIN "User" u ON u."id" = p."recordedById"
+    WHERE d."orgId" <> u."orgId"
+  ) THEN
+    SELECT string_agg(x."id", ', ') INTO conflict_ids
+      FROM (
+        SELECT p."id" FROM "Payment" p
+          JOIN "Order" o ON o."id" = p."orderId"
+          JOIN "Division" d ON d."id" = o."divisionId"
+          JOIN "User" u ON u."id" = p."recordedById"
+          WHERE d."orgId" <> u."orgId"
+        UNION
+        SELECT p."id" FROM "Delivery" p
+          JOIN "Order" o ON o."id" = p."orderId"
+          JOIN "Division" d ON d."id" = o."divisionId"
+          JOIN "User" u ON u."id" = p."recordedById"
+          WHERE d."orgId" <> u."orgId"
+      ) x;
+    RAISE EXCEPTION 'Payment or delivery rows cross organisations (order and recorder): %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
 
   IF org_count = 0 THEN
     SELECT

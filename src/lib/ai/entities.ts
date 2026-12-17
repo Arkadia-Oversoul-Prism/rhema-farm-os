@@ -1,6 +1,6 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { actorOrgId, assertDivisionAccess, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import type { Actor, Capability } from "../permissions";
 import * as animals from "../services/animals";
 import * as aquaculture from "../services/aquaculture";
@@ -82,10 +82,14 @@ async function getCustomer(actor: Actor, id: string) {
 
 async function getProduct(actor: Actor, id: string) {
   const product = requireFound(
-    await prisma.product.findFirst({ where: { id, orgId: await actorOrgId(actor) }, include: { division: true } }),
+    await prisma.product.findFirst({
+      where: { id, orgId: await actorOrgId(actor) },
+      include: { division: true, finishedGood: { select: { divisionId: true } } }
+    }),
     "Product not found."
   );
   await scopedDivision(actor, product.divisionId);
+  await scopedDivision(actor, product.finishedGood?.divisionId);
   return product;
 }
 
@@ -141,6 +145,7 @@ async function getAsset(actor: Actor, id: string) {
     "Asset not found."
   );
   await scopedDivision(actor, asset.divisionId);
+  await scopedDivision(actor, asset.location?.divisionId);
   return asset;
 }
 
@@ -153,14 +158,22 @@ async function getBatch(actor: Actor, id: string) {
     "Batch not found."
   );
   await scopedDivision(actor, batch.divisionId);
+  const orgId = await actorOrgId(actor);
+  if (batch.recipe?.orgId && batch.recipe.orgId !== orgId) throw new ApiError(404, "Batch not found.");
+  if (batch.items.some((item) => item.ingredient.orgId !== orgId)) throw new ApiError(404, "Batch not found.");
   return batch;
 }
 
 async function getFinishedGood(actor: Actor, id: string) {
+  const orgId = await actorOrgId(actor);
+  const ids = await visibleDivisionIds(actor);
+  const movementWhere = hasOrgWideAccess(actor)
+    ? { orgId }
+    : { orgId, OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] };
   const good = requireFound(
     await prisma.finishedGood.findFirst({
-      where: { id, orgId: await actorOrgId(actor) },
-      include: { movements: true }
+      where: { id, orgId },
+      include: { movements: { where: movementWhere } }
     }),
     "Finished good not found."
   );

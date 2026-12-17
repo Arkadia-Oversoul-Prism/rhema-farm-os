@@ -101,7 +101,10 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
     .filter((ingredient) => ingredient.reorderLevel !== null && ingredient.balance <= ingredient.reorderLevel);
 
   const finishedGoods = await prisma.finishedGood.findMany({
-    where: { orgId },
+    where: {
+      orgId,
+      ...(hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } })
+    },
     select: { id: true, name: true, unit: true, movements: { select: { kind: true, quantity: true } } }
   });
   const finishedBalances = finishedGoods.map((good) => ({

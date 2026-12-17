@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, toNumber, withSerializable } from "./common";
 import { finishedGoodBalance } from "./feed";
@@ -71,18 +71,28 @@ export async function createProduct(actor: Actor, input: unknown) {
     throw new ApiError(400, "A stock-tracked product must be linked to finished stock.");
   }
   const finishedGood = data.finishedGoodId
-    ? requireFound(await prisma.finishedGood.findFirst({ where: { id: data.finishedGoodId, orgId } }), "Finished stock not found.")
+    ? requireFound(
+        await prisma.finishedGood.findFirst({
+          where: { id: data.finishedGoodId, orgId },
+          select: { id: true, divisionId: true }
+        }),
+        "Finished stock not found."
+      )
     : null;
-  if (finishedGood?.divisionId && data.divisionId && finishedGood.divisionId !== data.divisionId) {
-    throw new ApiError(400, "The finished stock belongs to another division.");
+  if (finishedGood?.divisionId) {
+    await assertDivisionAccess(actor, finishedGood.divisionId, "WRITE");
+    if (data.divisionId && finishedGood.divisionId !== data.divisionId) {
+      throw new ApiError(400, "The finished stock belongs to another division.");
+    }
   }
+  const divisionId = data.divisionId ?? finishedGood?.divisionId ?? undefined;
 
   return withAudit(
     async (tx) => {
       const product = await tx.product.create({
         data: {
           orgId,
-          divisionId: data.divisionId,
+          divisionId,
           name: data.name,
           sku: data.sku,
           category: data.category,
@@ -110,11 +120,18 @@ export async function createProduct(actor: Actor, input: unknown) {
 
 export async function listProducts(actor: Actor) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view products.");
-  return prisma.product.findMany({
+  const products = await prisma.product.findMany({
     where: { orgId: await actorOrgId(actor), isActive: true },
     orderBy: { name: "asc" },
     include: { division: { select: { id: true, name: true } }, finishedGood: true }
   });
+  if (hasOrgWideAccess(actor)) return products;
+  const ids = new Set((await visibleDivisionIds(actor)) ?? []);
+  return products.filter(
+    (product) =>
+      (!product.divisionId || ids.has(product.divisionId)) &&
+      (!product.finishedGood?.divisionId || ids.has(product.finishedGood.divisionId))
+  );
 }
 
 export const orderInput = z.object({
@@ -163,9 +180,18 @@ export async function createOrder(actor: Actor, input: unknown) {
     const quantity = item.quantity ?? 1;
 
     if (item.productId) {
-      const product = requireFound(await prisma.product.findFirst({ where: { id: item.productId, orgId } }), "Product not found.");
+      const product = requireFound(
+        await prisma.product.findFirst({
+          where: { id: item.productId, orgId },
+          include: { finishedGood: { select: { divisionId: true } } }
+        }),
+        "Product not found."
+      );
       if (product.divisionId && product.divisionId !== data.divisionId) {
         throw new ApiError(400, "A product belongs to another division.");
+      }
+      if (product.finishedGood?.divisionId && product.finishedGood.divisionId !== data.divisionId) {
+        throw new ApiError(400, "A product's finished stock belongs to another division.");
       }
       description = description ?? product.name;
       unitPrice = unitPrice ?? toNumber(product.price);
@@ -266,6 +292,7 @@ export async function getOrder(actor: Actor, orderId: string) {
   });
   const found = requireFound(order, "Order not found.");
   await assertDivisionAccess(actor, found.divisionId, "READ");
+  if (found.customer.orgId !== (await actorOrgId(actor))) throw new ApiError(404, "Order not found.");
   return found;
 }
 
@@ -399,6 +426,12 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
         await tx.product.findFirst({ where: { id: item.productId, orgId: order.division.orgId }, include: { finishedGood: true } }),
         "Product not found."
       );
+      if (product.divisionId && product.divisionId !== order.divisionId) {
+        throw new ApiError(409, "A product belongs to another division.");
+      }
+      if (product.finishedGood?.divisionId && product.finishedGood.divisionId !== order.divisionId) {
+        throw new ApiError(409, "A product's finished stock belongs to another division.");
+      }
       if (product.trackStock) {
         const finishedGoodId = product.finishedGood?.id;
         if (!finishedGoodId) throw new ApiError(409, "This product has no linked finished stock.");
@@ -536,11 +569,13 @@ export const orderFilter = z.object({
 export async function listOrders(actor: Actor, filter: unknown = {}) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view orders.");
   const data = orderFilter.parse(filter);
+  const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
   return prisma.order.findMany({
     where: {
       ...(data.divisionId ? { divisionId: data.divisionId } : divisionScope(ids)),
+      customer: { orgId },
       ...(data.status ? { status: data.status } : {}),
       ...(data.customerId ? { customerId: data.customerId } : {})
     },

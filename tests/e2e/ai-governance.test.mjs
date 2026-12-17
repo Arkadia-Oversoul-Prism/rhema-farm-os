@@ -432,6 +432,86 @@ test("business boundaries: AI write never becomes ADMIN, finance or recipe acces
   );
 });
 
+test("division boundaries: inaccessible locations and finished stock cannot be referenced", async () => {
+  const division = await admin.json("POST", "/api/divisions", { name: "Poultry Boundary", code: "POB" });
+  assert.equal(division.status, 201, JSON.stringify(division.data));
+  const poultryLocation = await db.location.create({
+    data: { divisionId: division.data.id, name: "Poultry Yard" }
+  });
+  const poultryFinished = await db.finishedGood.create({
+    data: { orgId, divisionId: division.data.id, name: "Poultry Finished Stock" }
+  });
+  const rabLocation = await db.location.findFirst({ where: { divisionId: rab.id } }) ??
+    await db.location.create({ data: { divisionId: rab.id, name: "Rabbit Yard" } });
+
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "asset",
+      values: { name: "Praise Poultry Asset", category: "EQUIPMENT", locationId: poultryLocation.id }
+    }),
+    /division|access|permission/i
+  );
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_create_record", {
+      entity: "product",
+      values: { name: "Praise Poultry Product", category: "OTHER", price: 1, finishedGoodId: poultryFinished.id }
+    }),
+    /division|access|permission/i
+  );
+
+  const prestigePoultryAsset = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "asset",
+      values: { name: "Prestige Poultry Asset", category: "EQUIPMENT", locationId: poultryLocation.id }
+    })
+  );
+  assert.equal(prestigePoultryAsset.after.divisionId, division.data.id, "the asset division must be derived from its location");
+
+  const prestigeRabAsset = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "asset",
+      values: { name: "Prestige Rabbit Asset", category: "EQUIPMENT", locationId: rabLocation.id }
+    })
+  );
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_update_record", {
+      entity: "asset",
+      id: prestigeRabAsset.after.id,
+      values: { locationId: poultryLocation.id }
+    }),
+    /division|access|permission/i
+  );
+
+  const prestigePoultryProduct = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "product",
+      values: { name: "Prestige Poultry Product", category: "OTHER", price: 1, finishedGoodId: poultryFinished.id }
+    })
+  );
+  assert.equal(prestigePoultryProduct.after.divisionId, division.data.id, "the product division must be derived from finished stock");
+
+  const praiseProducts = expectToolOk(
+    await call(tokens.praiseClaude.accessToken, "rhema_list_records", { entity: "product" })
+  );
+  assert.ok(!praiseProducts.some((row) => row.id === prestigePoultryProduct.after.id), "Praise must not list another division's product");
+
+  const praiseAssets = expectToolOk(
+    await call(tokens.praiseClaude.accessToken, "rhema_list_records", { entity: "asset" })
+  );
+  assert.ok(!praiseAssets.some((row) => row.id === prestigePoultryAsset.after.id), "Praise must not list another division's asset");
+  expectToolError(
+    await call(tokens.praiseClaude.accessToken, "rhema_get_record", { entity: "asset", id: prestigePoultryAsset.after.id }),
+    /division|access|permission/i
+  );
+
+  const summary = await manager.json("GET", "/api/summary");
+  assert.equal(summary.status, 200, JSON.stringify(summary.data));
+  assert.ok(
+    !summary.data.feed.finishedGoods.some((good) => good.id === poultryFinished.id),
+    "finished-goods summary must respect division visibility"
+  );
+});
+
 test("cross-organisation access is denied even with a valid AI token", async () => {
   const otherOrg = await db.organisation.create({ data: { name: "Second Farm", currency: "NGN" } });
   const otherUser = await db.user.create({
@@ -1152,4 +1232,20 @@ test("oversized multipart imports return controlled 413 responses", async () => 
     const text = await response.text();
     assert.equal(response.status, 413, `${bytes} bytes: HTTP ${response.status}: ${text}`);
   }
+});
+
+test("invalid workbooks are rejected before a batch or file is created", async () => {
+  const beforeFiles = readdirSync(app.importRoot).length;
+  const form = new FormData();
+  form.set("file", new Blob([Buffer.from("this is not a workbook")], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "broken.xlsx");
+  form.set("entity", "animal");
+  form.set("idempotencyKey", "invalid-workbook-upload");
+  const response = await fetch(`${BASE}/api/ai/imports`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}` },
+    body: form
+  });
+  assert.equal(response.status, 400);
+  assert.equal(await db.aiImportBatch.count({ where: { idempotencyKey: "invalid-workbook-upload" } }), 0);
+  assert.equal(readdirSync(app.importRoot).length, beforeFiles);
 });

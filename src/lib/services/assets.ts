@@ -23,20 +23,37 @@ export const assetInput = z.object({
   notes: z.string().trim().max(1000).optional()
 });
 
+async function locationForWrite(actor: Actor, locationId: string, orgId: string) {
+  const location = requireFound(
+    await prisma.location.findFirst({
+      where: { id: locationId, division: { orgId } },
+      select: { id: true, divisionId: true }
+    }),
+    "Location not found."
+  );
+  await assertDivisionAccess(actor, location.divisionId, "WRITE");
+  return location;
+}
+
+async function assertAssetDivisionAccess(
+  actor: Actor,
+  asset: { divisionId: string | null; location: { divisionId: string } | null },
+  level: "READ" | "WRITE" = "READ"
+) {
+  if (asset.divisionId) await assertDivisionAccess(actor, asset.divisionId, level);
+  if (asset.location?.divisionId) await assertDivisionAccess(actor, asset.location.divisionId, level);
+}
+
 export async function createAsset(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "asset:write")) throw new ApiError(403, "You are not allowed to record assets.");
   const data = assetInput.parse(input);
   const orgId = await actorOrgId(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  if (data.locationId) {
-    const location = requireFound(
-      await prisma.location.findFirst({ where: { id: data.locationId, division: { orgId } } }),
-      "Location not found."
-    );
-    if (data.divisionId && location.divisionId !== data.divisionId) {
-      throw new ApiError(400, "The location belongs to another division.");
-    }
+  const location = data.locationId ? await locationForWrite(actor, data.locationId, orgId) : null;
+  if (location && data.divisionId && location.divisionId !== data.divisionId) {
+    throw new ApiError(400, "The location belongs to another division.");
   }
+  const divisionId = data.divisionId ?? location?.divisionId;
   if (data.ownerType === "CHURCH" && !data.ownerName) {
     throw new ApiError(400, "Name the church body that owns this asset.");
   }
@@ -46,7 +63,7 @@ export async function createAsset(actor: Actor, input: unknown) {
       tx.asset.create({
         data: {
           orgId,
-          divisionId: data.divisionId,
+          divisionId,
           locationId: data.locationId,
           name: data.name,
           category: data.category,
@@ -79,20 +96,25 @@ export const assetUpdateInput = assetInput.partial().extend({
 export async function updateAsset(actor: Actor, assetId: string, input: unknown) {
   if (!hasCapability(actor, "asset:write")) throw new ApiError(403, "You are not allowed to change assets.");
   const orgId = await actorOrgId(actor);
-  const asset = requireFound(await prisma.asset.findFirst({ where: { id: assetId, orgId } }), "Asset not found.");
-  if (asset.divisionId) await assertDivisionAccess(actor, asset.divisionId, "WRITE");
+  const asset = requireFound(
+    await prisma.asset.findFirst({
+      where: { id: assetId, orgId },
+      include: { location: { select: { divisionId: true } } }
+    }),
+    "Asset not found."
+  );
+  await assertAssetDivisionAccess(actor, asset, "WRITE");
   const data = assetUpdateInput.parse(input);
   if (data.verificationStatus && !hasCapability(actor, "asset:verify")) {
     throw new ApiError(403, "Only management can verify ownership.");
   }
-  if (data.locationId) {
-    const location = requireFound(
-      await prisma.location.findFirst({ where: { id: data.locationId, division: { orgId } } }),
-      "Location not found."
-    );
-    if (asset.divisionId && location.divisionId !== asset.divisionId) {
-      throw new ApiError(400, "The location belongs to another division.");
-    }
+  if (data.divisionId !== undefined && data.divisionId !== asset.divisionId) {
+    throw new ApiError(400, "Changing an asset's division is not supported.");
+  }
+  const location = data.locationId ? await locationForWrite(actor, data.locationId, orgId) : null;
+  const targetDivisionId = asset.divisionId ?? location?.divisionId ?? null;
+  if (location && targetDivisionId && location.divisionId !== targetDivisionId) {
+    throw new ApiError(400, "The location belongs to another division.");
   }
 
   const ownershipChanged =
@@ -105,6 +127,7 @@ export async function updateAsset(actor: Actor, assetId: string, input: unknown)
       tx.asset.update({
         where: { id: asset.id },
         data: {
+          divisionId: targetDivisionId,
           locationId: data.locationId,
           name: data.name,
           category: data.category,
@@ -141,8 +164,14 @@ export async function verifyAsset(actor: Actor, assetId: string, input: unknown)
     throw new ApiError(400, "Record the evidence used for this decision.");
   }
   const orgId = await actorOrgId(actor);
-  const asset = requireFound(await prisma.asset.findFirst({ where: { id: assetId, orgId } }), "Asset not found.");
-  if (asset.divisionId) await assertDivisionAccess(actor, asset.divisionId, "WRITE");
+  const asset = requireFound(
+    await prisma.asset.findFirst({
+      where: { id: assetId, orgId },
+      include: { location: { select: { divisionId: true } } }
+    }),
+    "Asset not found."
+  );
+  await assertAssetDivisionAccess(actor, asset, "WRITE");
   return withAudit(
     (tx) => tx.asset.update({ where: { id: asset.id }, data: { verificationStatus: data.verificationStatus } }),
     (updated) => ({
@@ -168,8 +197,14 @@ export async function createAgreement(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "asset:write")) throw new ApiError(403, "You are not allowed to record agreements.");
   const data = agreementInput.parse(input);
   const orgId = await actorOrgId(actor);
-  const asset = requireFound(await prisma.asset.findFirst({ where: { id: data.assetId, orgId } }), "Asset not found.");
-  if (asset.divisionId) await assertDivisionAccess(actor, asset.divisionId, "WRITE");
+  const asset = requireFound(
+    await prisma.asset.findFirst({
+      where: { id: data.assetId, orgId },
+      include: { location: { select: { divisionId: true } } }
+    }),
+    "Asset not found."
+  );
+  await assertAssetDivisionAccess(actor, asset, "WRITE");
   return withAudit(
     (tx) =>
       tx.assetUseAgreement.create({
@@ -210,9 +245,14 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
     : hasOrgWideAccess(actor)
       ? { orgId }
       : { orgId, divisionId: { in: ids ?? [] } };
+  const locationScope =
+    hasOrgWideAccess(actor)
+      ? {}
+      : { OR: [{ locationId: null }, { location: { divisionId: { in: ids ?? [] } } }] };
   return prisma.asset.findMany({
     where: {
       ...scope,
+      ...locationScope,
       ...(data.ownerType ? { ownerType: data.ownerType } : {}),
       ...(data.verificationStatus ? { verificationStatus: data.verificationStatus } : {}),
       ...(data.search ? { name: { contains: data.search, mode: "insensitive" } } : {})

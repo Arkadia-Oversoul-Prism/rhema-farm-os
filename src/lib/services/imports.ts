@@ -77,6 +77,8 @@ export async function stageImportBatch(
     return { batch: existing, replay: true };
   }
 
+  // Reject unusable workbooks before creating a permanent batch or file.
+  await inspectWorkbook(file);
   const stored = await saveImportFile(file, data.filename);
   const fileHash = sha256(file);
   try {
@@ -135,7 +137,39 @@ async function loadBatch(actor: Actor, batchId: string) {
 export async function inspectImportBatch(actor: Actor, batchId: string) {
   const batch = await loadBatch(actor, batchId);
   const buffer = await readImportFile(batch.storageKey);
-  const inspection = await inspectWorkbook(buffer);
+  let inspection;
+  try {
+    inspection = await inspectWorkbook(buffer);
+    if (["STAGED", "INSPECTED", "FAILED"].includes(batch.status)) {
+      await withAudit(
+        (tx) => tx.aiImportBatch.update({ where: { id: batch.id }, data: { status: "INSPECTED", error: null } }),
+        (updated) => ({
+          actorId: actor.id,
+          action: "ai.import.inspect",
+          entityType: "AiImportBatch",
+          entityId: updated.id,
+          divisionId: updated.divisionId,
+          context: { status: updated.status }
+        })
+      );
+    }
+  } catch (error) {
+    if (["STAGED", "INSPECTED", "FAILED"].includes(batch.status)) {
+      const message = error instanceof Error ? error.message : "Workbook inspection failed.";
+      await withAudit(
+        (tx) => tx.aiImportBatch.update({ where: { id: batch.id }, data: { status: "FAILED", error: message } }),
+        (updated) => ({
+          actorId: actor.id,
+          action: "ai.import.inspect",
+          entityType: "AiImportBatch",
+          entityId: updated.id,
+          divisionId: updated.divisionId,
+          context: { status: updated.status, error: message }
+        })
+      );
+    }
+    throw error;
+  }
   return {
     batch: {
       id: batch.id,

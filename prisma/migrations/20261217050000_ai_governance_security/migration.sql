@@ -44,7 +44,49 @@ DECLARE
   org_count integer;
   sole_org text;
   unresolved integer;
+  conflict_ids text;
 BEGIN
+  -- Optional preflight mapping staged by scripts/reconcile-legacy-ownership.ts.
+  -- The table is deliberately outside the Prisma datamodel; it is an operator
+  -- reconciliation artifact, not application data.
+  IF to_regclass('"_LegacyOrgMapping"') IS NOT NULL THEN
+    UPDATE "Supplier" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Supplier' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "Ingredient" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Ingredient' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "Recipe" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Recipe' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "Customer" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'Customer' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+    UPDATE "AuditEvent" t SET "orgId" = m."orgId"
+      FROM "_LegacyOrgMapping" m
+      WHERE m."tableName" = 'AuditEvent' AND m."recordId" = t."id" AND t."orgId" IS NULL;
+
+    IF EXISTS (
+      SELECT 1 FROM "Supplier" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Supplier' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "Ingredient" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Ingredient' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "Recipe" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Recipe' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) OR EXISTS (
+      SELECT 1 FROM "Customer" t JOIN "_LegacyOrgMapping" m
+        ON m."tableName" = 'Customer' AND m."recordId" = t."id"
+      WHERE t."orgId" IS NOT NULL AND t."orgId" <> m."orgId"
+    ) THEN
+      RAISE EXCEPTION 'Legacy ownership mapping conflicts with existing ownership. Reconcile the mapping table before migrating.';
+    END IF;
+  END IF;
+
   SELECT count(*), min("id") INTO org_count, sole_org FROM "Organisation";
 
   IF org_count = 0 THEN
@@ -82,10 +124,64 @@ BEGIN
     END IF;
   END IF;
 
+  IF EXISTS (
+    SELECT 1 FROM "Ingredient" i JOIN "Supplier" s ON s."id" = i."supplierId"
+    WHERE i."orgId" IS NOT NULL AND s."orgId" IS NOT NULL AND i."orgId" <> s."orgId"
+  ) THEN
+    SELECT string_agg(i."id", ', ') INTO conflict_ids
+      FROM "Ingredient" i JOIN "Supplier" s ON s."id" = i."supplierId"
+      WHERE i."orgId" IS NOT NULL AND s."orgId" IS NOT NULL AND i."orgId" <> s."orgId";
+    RAISE EXCEPTION 'Ingredient rows conflict with their supplier organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Recipe" r JOIN "User" u ON u."id" = r."createdById"
+    WHERE r."orgId" IS NOT NULL AND r."orgId" <> u."orgId"
+  ) THEN
+    SELECT string_agg(r."id", ', ') INTO conflict_ids
+      FROM "Recipe" r JOIN "User" u ON u."id" = r."createdById"
+      WHERE r."orgId" IS NOT NULL AND r."orgId" <> u."orgId";
+    RAISE EXCEPTION 'Recipe rows conflict with their creator organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "Customer" c JOIN "User" u ON u."id" = c."createdById"
+    WHERE c."orgId" IS NOT NULL AND c."orgId" <> u."orgId"
+  ) THEN
+    SELECT string_agg(c."id", ', ') INTO conflict_ids
+      FROM "Customer" c JOIN "User" u ON u."id" = c."createdById"
+      WHERE c."orgId" IS NOT NULL AND c."orgId" <> u."orgId";
+    RAISE EXCEPTION 'Customer rows conflict with their creator organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "RecipeItem" ri
+    JOIN "Recipe" r ON r."id" = ri."recipeId"
+    JOIN "Ingredient" i ON i."id" = ri."ingredientId"
+    WHERE r."orgId" IS NOT NULL AND i."orgId" IS NOT NULL AND r."orgId" <> i."orgId"
+  ) THEN
+    SELECT string_agg(ri."id", ', ') INTO conflict_ids
+      FROM "RecipeItem" ri
+      JOIN "Recipe" r ON r."id" = ri."recipeId"
+      JOIN "Ingredient" i ON i."id" = ri."ingredientId"
+      WHERE r."orgId" IS NOT NULL AND i."orgId" IS NOT NULL AND r."orgId" <> i."orgId";
+    RAISE EXCEPTION 'Recipe-item rows cross organisations: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
   UPDATE "AuditEvent" a SET "orgId" = u."orgId"
     FROM "User" u WHERE a."actorId" = u."id" AND a."orgId" IS NULL;
   IF org_count = 1 THEN
     UPDATE "AuditEvent" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM "AuditEvent" a JOIN "User" u ON u."id" = a."actorId"
+    WHERE a."orgId" IS NOT NULL AND a."orgId" <> u."orgId"
+  ) THEN
+    SELECT string_agg(a."id", ', ') INTO conflict_ids
+      FROM "AuditEvent" a JOIN "User" u ON u."id" = a."actorId"
+      WHERE a."orgId" IS NOT NULL AND a."orgId" <> u."orgId";
+    RAISE EXCEPTION 'Audit-event rows conflict with their actor organisation: %', COALESCE(conflict_ids, '(unknown)');
   END IF;
 
   UPDATE "AiRefreshToken" r SET "scopes" = g."scopes"

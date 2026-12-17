@@ -193,13 +193,52 @@ See `.env.example`. Relevant values:
 - `AI_IMPORT_MAX_ZIP_ENTRIES` — archive entry limit; default 2000.
 - `AI_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES` — per-entry expansion limit; default 50 MiB.
 - `AI_TRUSTED_CLIENT_IDS` — optional comma-separated first-party client ids for audit context; display only, never authorization.
+- `IMPORT_STAGING_MAX_AGE_HOURS` — age in hours before `npm run imports:cleanup` deletes an abandoned staged or failed import; default 24.
+- `ALLOW_NON_LOCAL_RECONCILE` — set to `1` only after reviewing the target before running `db:reconcile-ownership` against a non-local database.
 - `MEDIA_ROOT` — existing media storage; unchanged.
 
 No secret values are committed.
 
 ## Deployment and migration
 
-The migrations are `prisma/migrations/20261217014018_ai_governance`, `prisma/migrations/20261217050000_ai_governance_security` and `prisma/migrations/20261217060000_org_ownership`. The security migration adds the access-token record table and organisation ownership for shared master data. The org-ownership migration adds `orgId` to assets, products, finished goods, stock movements and transactions, deriving each row from an unambiguous division or creator. With multiple organisations, an ambiguous historical row aborts the migration for manual reconciliation; it is never assigned arbitrarily.
+The migrations are `prisma/migrations/20261217014018_ai_governance`, `prisma/migrations/20261217050000_ai_governance_security` and `prisma/migrations/20261217060000_org_ownership`. The security migration adds the access-token record table and organisation ownership for shared master data. The org-ownership migration adds `orgId` to assets, products, finished goods, stock movements and transactions, deriving each row from an unambiguous division or creator. Both migrations run inside one transaction; a failure leaves no partial columns, tables or ownership changes.
+
+## Legacy ownership reconciliation
+
+When a database has more than one organisation, the migrations refuse to guess an owner. Resolve every ambiguous row first, then re-run the migration. The supported mechanism is the temporary `_LegacyOrgMapping` table and the `db:reconcile-ownership` command. The table is created by the command and is not part of the application schema.
+
+1. Start from a backup or a disposable copy.
+2. Create a JSON file with one entry per ambiguous row. Supported tables are `Supplier`, `Ingredient`, `Recipe`, `Customer`, `AuditEvent`, `Asset`, `FinishedGood`, `Product`, `StockMovement` and `Transaction`.
+
+```json
+{
+  "mappings": [
+    { "table": "Supplier", "id": "sup_legacy_1", "orgId": "org_alpha" },
+    { "table": "Customer", "id": "cus_legacy_9", "orgId": "org_beta" }
+  ]
+}
+```
+
+3. Run the preflight. It validates the organisation, record and relation consistency, reports unresolved and conflicting rows, and rolls back all writes:
+
+```bash
+npm run db:reconcile-ownership -- --file ./legacy-ownership.json
+```
+
+4. If the report is `"status": "ok"`, apply the mapping. Conflicting mappings are rejected; existing mappings are never silently replaced:
+
+```bash
+npm run db:reconcile-ownership -- --file ./legacy-ownership.json --apply
+```
+
+5. Run `npx prisma migrate deploy` (or apply the three migrations in order in a disposable environment). The migration applies the mapping to any row that is still null, then re-checks every cross-organisation relation. It aborts with the affected primary keys rather than assigning a guess.
+6. After a successful migration, remove the temporary table:
+
+```bash
+npm run db:reconcile-ownership -- --cleanup --apply
+```
+
+The command refuses to run against a non-local database unless `ALLOW_NON_LOCAL_RECONCILE=1` is set after review; it never prints secrets. The migrations also reject cross-organisation asset locations, products and finished stock, order customers, production batches, order items, daily reports, animal locations, payments and deliveries.
 
 For a disposable or staging database only:
 
@@ -218,6 +257,7 @@ Then:
 4. Grant `ai:data:write` only to the named individuals who need it. Do not grant it to `EXECUTIVE`.
 5. Sign in as each person and approve their own AI connection.
 6. Run a read-only smoke test, then a single confirmed test write in a non-production database.
+7. Schedule `npm run imports:cleanup` to delete abandoned staged or failed import batches older than `IMPORT_STAGING_MAX_AGE_HOURS` (default 24). The original workbook is preserved until its batch is committed; committed batches are never deleted by this command.
 
 Do **not** run these steps against production until the implementation and test evidence have been reviewed and a separate production approval is given. This change does not modify production accounts, passwords, permissions, secrets, OAuth configuration or records.
 
@@ -229,9 +269,9 @@ Executed in the implementation workspace against a disposable PostgreSQL databas
 | --- | --- |
 | `npx tsc --noEmit` | Pass |
 | `npm run test:unit` | 17 passed, 0 failed |
-| `npm run test:migration` | 4 passed, 0 failed (zero, one, ambiguous multi-organisation and unambiguous multi-organisation) |
+| `npm run test:migration` | 16 passed, 0 failed (10 migration cases plus 6 mapping-command cases) |
 | `npm run test:atomic` | 7 passed, 0 failed |
-| `npm run test:e2e` | 30 passed, 0 failed (19 AI governance + 11 existing workflow/regression) |
+| `npm run test:e2e` | 32 passed, 0 failed (21 AI governance + 11 existing workflow/regression) |
 | `npm run test:backup` | 14 passed, 0 failed |
 | `npm run build` | Pass |
 
@@ -245,6 +285,7 @@ The AI end-to-end suite proves:
 - Invalid tokens, inactive users, revoked access tokens, revoked connections and revoked grants are denied.
 - A read-only consent request stays read-only for Prestige and Praise; re-consent invalidates tokens issued under the old scope.
 - Cross-organisation reads and writes are denied for animals, suppliers, ingredients, customers, recipes, audit events, products, assets, finance transactions, finished goods and stock movements. A null-division create is still persisted under the authenticated actor's organisation.
+- Division boundaries are enforced when a location or finished stock is referenced. Praise cannot create an asset at an inaccessible location, create a product linked to inaccessible finished stock, move an accessible asset to an inaccessible location, list another division's asset or product, or read it by id. The finished-goods summary is scoped to visible divisions.
 - Removing `ai:data:write` narrows the active connection and revokes its access and refresh tokens, so a previously issued write token cannot be refreshed.
 - Oversized multipart imports return 413 before any batch is created.
 - Praise cannot read recipes or finance, cannot create finance records, cannot create divisions and cannot write outside his divisions.
@@ -263,7 +304,8 @@ Created:
 - `src/app/oauth/authorize/page.tsx`, `src/app/ai/pending/[id]/page.tsx`, `src/app/admin/ai/page.tsx`, `src/app/docs/ai-connections/page.tsx`.
 - `src/app/actions/ai.ts`.
 - `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`, `prisma/migrations/20261217060000_org_ownership/`.
-- `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/migration/org-migration.test.mjs`, `tests/e2e/ai-governance.test.mjs`.
+- `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/migration/org-migration.test.mjs`, `tests/migration/mapping-command.test.mjs`, `tests/e2e/ai-governance.test.mjs`.
+- `scripts/reconcile-legacy-ownership.ts`, `scripts/cleanup-imports.ts`.
 
 Changed:
 
@@ -272,7 +314,9 @@ Changed:
 - `src/lib/transaction.ts` — shared transaction/ambient context.
 - `src/lib/permissions.ts`, `src/lib/session.ts`, `src/lib/access.ts` — `orgId` on the actor and organisation-aware division checks.
 - `src/lib/services/animals.ts`, `common.ts`, `summary.ts`, `assets.ts`, `feed.ts`, `finance.ts`, `sales.ts` — organisation scoping for operational, feed, finance and sales records.
-- `src/lib/ai/entities.ts` — organisation-scoped single-record reads.
+- `src/lib/ai/entities.ts` — organisation-scoped single-record reads and division-scoped product, asset, batch and finished-good reads.
+- `src/lib/services/assets.ts`, `sales.ts`, `summary.ts` — division-scoped asset locations, products, finished stock, orders and finished-goods summaries.
+- `src/lib/services/imports.ts` — validates a workbook before staging, marks failed inspections and supports abandoned-batch cleanup.
 - `next.config.ts` — route-handler multipart body cap in addition to the existing `.well-known` rewrite.
 - `src/app/actions.ts`, `src/app/login/page.tsx` — safe post-login return to the consent page.
 - `src/app/admin/page.tsx` — link to AI access.
@@ -283,7 +327,8 @@ Changed:
 ## Unresolved limitations
 
 - Shared master data (`Supplier`, `Ingredient`, `Recipe`, `Customer`), `AuditEvent`, `Asset`, `Product`, `FinishedGood`, `StockMovement` and `Transaction` now carry an organisation owner and are scoped in reads, writes and imports. `AuditEvent.orgId` remains nullable for client-registration events that have no human actor.
-- The org-ownership migration aborts on ambiguous multi-organisation historical data. An operator must supply an explicit mapping before retrying; do not edit the migration to guess an owner.
+- The org-ownership migration aborts on ambiguous multi-organisation historical data. An operator must supply an explicit mapping before retrying; do not edit the migration to guess an owner. The mapping command and the migration both abort on conflicting or cross-organisation relations.
+- The reconciliation command is an operator tool, not an MCP tool. It is intentionally outside the AI gateway and must be run with a reviewed mapping file and a disposable or staging database first.
 - The AI grant has two scopes (`ai:data:read`, `ai:data:write`), not per-entity scopes. Per-entity limits come from the existing role, division and service rules.
 - OAuth consent is explicit: the server issues only the requested scopes that the account is allowed to hold. Re-consent revokes older codes and tokens for that connection. Access tokens are tracked server-side so revocation takes effect immediately.
 - Remote MCP and connector support varies by vendor and plan; the tests exercise the standards-based boundary with real OAuth and MCP calls, not the vendor-hosted UI.

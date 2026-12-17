@@ -10,6 +10,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
+    "db:reconcile-ownership": "tsx scripts/reconcile-legacy-ownership.ts",
+    "imports:cleanup": "tsx scripts/cleanup-imports.ts",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.mjs",
     "test": "npm run test:unit && npm run test:migration && npm run test:atomic && npm run test:e2e && npm run test:backup",

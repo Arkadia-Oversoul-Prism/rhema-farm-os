@@ -49,7 +49,8 @@ function createSchema(name) {
 function applyMigration(schema, name) {
   const source = readFileSync(join(root, "prisma", "migrations", name, "migration.sql"), "utf8");
   const file = join(tempDir, `${schema}-${name}.sql`);
-  writeFileSync(file, `SET search_path TO "${schema}";\n${source}`);
+  // One transaction per migration: failures must not leave partial DDL/data.
+  writeFileSync(file, `BEGIN;\nSET search_path TO "${schema}";\n${source}\nCOMMIT;`);
   psql(["-f", file]);
 }
 
@@ -170,4 +171,112 @@ test("multiple organisations migrate when every legacy row has an unambiguous or
   ]) {
     assert.equal(sql(schema, `SELECT "orgId" FROM "${table}" WHERE "id" = '${id}'`), expected, `${table}/${id}`);
   }
+});
+
+function createMappingTable(schema) {
+  sql(schema, `
+    CREATE TABLE "_LegacyOrgMapping" (
+      "tableName" TEXT NOT NULL,
+      "recordId" TEXT NOT NULL,
+      "orgId" TEXT NOT NULL,
+      PRIMARY KEY ("tableName", "recordId")
+    )
+  `);
+}
+
+test("failed security migration leaves no partial schema or data", () => {
+  const schema = createSchema(`migration_atomic_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "Supplier" ("id", "name") VALUES ('sup_1', 'One'), ('sup_2', 'Two');
+  `);
+  assert.throws(() => applyMigration(schema, securityMigration), /unresolved|explicit mapping/i);
+  assert.equal(sql(schema, `SELECT count(*) FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'Supplier' AND column_name = 'orgId'`), "0");
+  assert.equal(sql(schema, `SELECT count(*) FROM information_schema.tables WHERE table_schema = '${schema}' AND table_name = 'AiAccessToken'`), "0");
+  assert.equal(sql(schema, `SELECT count(*) FROM "Supplier"`), "2");
+});
+
+test("explicit ownership mapping resolves ambiguous master data", () => {
+  const schema = createSchema(`migration_mapped_master_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "Supplier" ("id", "name") VALUES ('sup_1', 'One'), ('sup_2', 'Two');
+  `);
+  createMappingTable(schema);
+  sql(schema, `INSERT INTO "_LegacyOrgMapping" VALUES ('Supplier', 'sup_1', 'org_a'), ('Supplier', 'sup_2', 'org_b')`);
+  applyMigration(schema, securityMigration);
+  applyMigration(schema, orgMigration);
+  assert.equal(sql(schema, `SELECT "orgId" FROM "Supplier" WHERE "id" = 'sup_1'`), "org_a");
+  assert.equal(sql(schema, `SELECT "orgId" FROM "Supplier" WHERE "id" = 'sup_2'`), "org_b");
+  assert.equal(sql(schema, `SELECT count(*) FROM "Supplier"`), "2");
+});
+
+test("incomplete mapping aborts without partial changes", () => {
+  const schema = createSchema(`migration_mapped_incomplete_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "Supplier" ("id", "name") VALUES ('sup_1', 'One'), ('sup_2', 'Two');
+  `);
+  createMappingTable(schema);
+  sql(schema, `INSERT INTO "_LegacyOrgMapping" VALUES ('Supplier', 'sup_1', 'org_a')`);
+  assert.throws(() => applyMigration(schema, securityMigration), /unresolved|explicit mapping/i);
+  assert.equal(sql(schema, `SELECT count(*) FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'Supplier' AND column_name = 'orgId'`), "0");
+  assert.equal(sql(schema, `SELECT count(*) FROM "Supplier"`), "2");
+});
+
+test("cross-organisation asset location aborts the ownership migration atomically", () => {
+  const schema = createSchema(`migration_asset_cross_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "User" ("id", "orgId", "name", "email", "passwordHash", "role", "updatedAt")
+      VALUES ('user_a', 'org_a', 'User A', 'a@test.local', 'x', 'ADMIN', now()),
+             ('user_b', 'org_b', 'User B', 'b@test.local', 'x', 'ADMIN', now());
+    INSERT INTO "Division" ("id", "orgId", "name", "code")
+      VALUES ('div_a', 'org_a', 'Division A', 'DA'), ('div_b', 'org_b', 'Division B', 'DB');
+    INSERT INTO "Location" ("id", "divisionId", "name") VALUES ('loc_b', 'div_b', 'Other location');
+    INSERT INTO "Asset" ("id", "divisionId", "locationId", "name", "category", "createdById", "updatedAt")
+      VALUES ('asset_cross', 'div_a', 'loc_b', 'Cross asset', 'EQUIPMENT', 'user_a', now());
+  `);
+  applyMigration(schema, securityMigration);
+  assert.throws(() => applyMigration(schema, orgMigration), /Asset rows cross organisations/i);
+  assert.equal(sql(schema, `SELECT count(*) FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'Asset' AND column_name = 'orgId'`), "0");
+  assert.equal(sql(schema, `SELECT count(*) FROM "Asset"`), "1");
+});
+
+test("explicit ownership mapping resolves a division-less asset", () => {
+  const schema = createSchema(`migration_mapped_asset_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "Asset" ("id", "name", "category", "updatedAt") VALUES ('asset_mapped', 'Mapped', 'EQUIPMENT', now());
+  `);
+  createMappingTable(schema);
+  sql(schema, `INSERT INTO "_LegacyOrgMapping" VALUES ('Asset', 'asset_mapped', 'org_b')`);
+  applyMigration(schema, securityMigration);
+  applyMigration(schema, orgMigration);
+  assert.equal(sql(schema, `SELECT "orgId" FROM "Asset" WHERE "id" = 'asset_mapped'`), "org_b");
+});
+
+test("cross-organisation order customer aborts the ownership migration atomically", () => {
+  const schema = createSchema(`migration_order_cross_${process.pid}`);
+  base(schema);
+  sql(schema, `
+    INSERT INTO "Organisation" ("id", "name") VALUES ('org_a', 'Org A'), ('org_b', 'Org B');
+    INSERT INTO "User" ("id", "orgId", "name", "email", "passwordHash", "role", "updatedAt")
+      VALUES ('user_a', 'org_a', 'User A', 'a@test.local', 'x', 'ADMIN', now()),
+             ('user_b', 'org_b', 'User B', 'b@test.local', 'x', 'ADMIN', now());
+    INSERT INTO "Division" ("id", "orgId", "name", "code")
+      VALUES ('div_a', 'org_a', 'Division A', 'DA'), ('div_b', 'org_b', 'Division B', 'DB');
+    INSERT INTO "Customer" ("id", "name", "createdById") VALUES ('cus_b', 'Customer B', 'user_b');
+    INSERT INTO "Order" ("id", "orderNumber", "customerId", "divisionId", "createdById", "updatedAt")
+      VALUES ('order_cross', 'ORD-CROSS', 'cus_b', 'div_a', 'user_a', now());
+  `);
+  applyMigration(schema, securityMigration);
+  assert.throws(() => applyMigration(schema, orgMigration), /Order rows cross organisations/i);
+  assert.equal(sql(schema, `SELECT count(*) FROM "Order"`), "1");
+  assert.equal(sql(schema, `SELECT count(*) FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'Product' AND column_name = 'orgId'`), "0");
 });

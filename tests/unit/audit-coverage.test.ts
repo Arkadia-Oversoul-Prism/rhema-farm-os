@@ -21,6 +21,7 @@ const CALLER_AUDITED = new Map([
 const EXPECTED_ACTIONS = [
   "ai.authorization.grant",
   "ai.authorization.revoke",
+  "ai.import.inspect",
   "ai.import.prepare",
   "ai.import.stage",
   "ai.oauth.client.register",
