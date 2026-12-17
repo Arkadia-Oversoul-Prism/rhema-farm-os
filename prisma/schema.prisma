@@ -217,6 +217,11 @@ model Organisation {
   recipes             Recipe[]
   customers           Customer[]
   auditEvents         AuditEvent[]
+  assets              Asset[]
+  products            Product[]
+  finishedGoods       FinishedGood[]
+  transactions        Transaction[]
+  stockMovements      StockMovement[]
 }
 
 model Division {
@@ -305,6 +310,8 @@ model DivisionAccess {
 
 model Asset {
   id                 String              @id @default(cuid())
+  orgId              String
+  org                Organisation        @relation(fields: [orgId], references: [id], onDelete: Restrict)
   divisionId         String?
   division           Division?           @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   locationId         String?
@@ -324,6 +331,7 @@ model Asset {
   updatedAt          DateTime            @updatedAt
   agreements         AssetUseAgreement[]
 
+  @@index([orgId, divisionId])
   @@index([divisionId])
 }
 
@@ -719,6 +727,8 @@ model QualityRecord {
 
 model FinishedGood {
   id           String          @id @default(cuid())
+  orgId        String
+  org          Organisation    @relation(fields: [orgId], references: [id], onDelete: Restrict)
   productId    String?         @unique
   product      Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
   name         String
@@ -728,10 +738,14 @@ model FinishedGood {
   notes        String?
   createdAt    DateTime        @default(now())
   movements    StockMovement[]
+
+  @@index([orgId, divisionId])
 }
 
 model StockMovement {
   id             String            @id @default(cuid())
+  orgId          String
+  org            Organisation      @relation(fields: [orgId], references: [id], onDelete: Restrict)
   kind           StockMovementKind
   ingredientId   String?
   ingredient     Ingredient?       @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
@@ -748,6 +762,7 @@ model StockMovement {
   recordedById   String
   createdAt      DateTime          @default(now())
 
+  @@index([orgId, occurredAt])
   @@index([ingredientId, occurredAt])
   @@index([finishedGoodId, occurredAt])
   @@index([divisionId, occurredAt])
@@ -772,6 +787,8 @@ model Customer {
 
 model Product {
   id           String          @id @default(cuid())
+  orgId        String
+  org          Organisation    @relation(fields: [orgId], references: [id], onDelete: Restrict)
   divisionId   String?
   division     Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   name         String
@@ -786,6 +803,7 @@ model Product {
   createdAt    DateTime        @default(now())
   orderItems   OrderItem[]
 
+  @@index([orgId, isActive])
   @@index([category, isActive])
 }
 
@@ -877,6 +895,8 @@ model FinancialCategory {
 
 model Transaction {
   id                    String             @id @default(cuid())
+  orgId                 String
+  org                   Organisation       @relation(fields: [orgId], references: [id], onDelete: Restrict)
   accountId             String
   account               FinancialAccount   @relation(fields: [accountId], references: [id], onDelete: Restrict)
   categoryId            String?
@@ -904,6 +924,7 @@ model Transaction {
   createdAt             DateTime           @default(now())
   evidence              Media[]
 
+  @@index([orgId, occurredAt])
   @@index([divisionId, occurredAt])
   @@index([type, occurredAt])
 }

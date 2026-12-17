@@ -64,7 +64,7 @@ export async function createTransaction(actor: Actor, input: unknown) {
   if (occurredAt.getFullYear() < 2000 || occurredAt.getFullYear() > 2100) {
     throw new ApiError(400, "The transaction date is outside the accepted range.");
   }
-  if (data.divisionId && !hasOrgWideAccess(actor)) {
+  if (data.divisionId) {
     await assertDivisionAccess(actor, data.divisionId, "WRITE");
   }
 
@@ -99,6 +99,7 @@ export async function createTransaction(actor: Actor, input: unknown) {
           (await tx.financialAccount.create({ data: { name: "Business Account", kind: "BUSINESS" } }));
       return tx.transaction.create({
         data: {
+          orgId,
           accountId: account.id,
           categoryId: data.categoryId,
           divisionId: data.divisionId,
@@ -139,9 +140,10 @@ export const transactionFilter = z.object({
 export async function listTransactions(actor: Actor, filter: unknown = {}) {
   if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
   const data = transactionFilter.parse(filter);
+  const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
-  const scope = hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } };
+  const scope = hasOrgWideAccess(actor) ? { orgId } : { orgId, divisionId: { in: ids ?? [] } };
 
   return prisma.transaction.findMany({
     where: {
@@ -183,7 +185,9 @@ export async function reviewTransaction(actor: Actor, transactionId: string, inp
   if (data.reviewStatus === "VERIFIED" && !data.note) {
     throw new ApiError(400, "Record how the transaction was verified.");
   }
-  const transaction = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
+  const orgId = await actorOrgId(actor);
+  const transaction = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
+  if (transaction.divisionId) await assertDivisionAccess(actor, transaction.divisionId, "WRITE");
   return withAudit(
     (tx) => tx.transaction.update({ where: { id: transaction.id }, data: { reviewStatus: data.reviewStatus } }),
     (updated) => ({
@@ -205,9 +209,10 @@ export const reversalInput = z.object({
 export async function reverseTransaction(actor: Actor, transactionId: string, input: unknown) {
   if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
   const data = reversalInput.parse(input);
-  const original = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
+  const orgId = await actorOrgId(actor);
+  const original = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
   if (original.reversesTransactionId) throw new ApiError(409, "A reversal cannot itself be reversed.");
-  if (original.divisionId && !hasOrgWideAccess(actor)) {
+  if (original.divisionId) {
     await assertDivisionAccess(actor, original.divisionId, "WRITE");
   }
 
@@ -217,6 +222,7 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
       if (already) throw new ApiError(409, "This transaction has already been reversed.");
       return tx.transaction.create({
         data: {
+          orgId: original.orgId,
           accountId: original.accountId,
           categoryId: original.categoryId,
           divisionId: original.divisionId,

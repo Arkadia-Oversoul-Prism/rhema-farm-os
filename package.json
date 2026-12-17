@@ -12,10 +12,11 @@
     "db:seed": "tsx prisma/seed.ts",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.mjs",
-    "test": "npm run test:unit && npm run test:atomic && npm run test:e2e && npm run test:backup",
+    "test": "npm run test:unit && npm run test:migration && npm run test:atomic && npm run test:e2e && npm run test:backup",
     "pretest": "npm run build",
     "test:atomic": "DATABASE_URL=${ATOMIC_DATABASE_URL:-postgresql://rhema:rhema_dev_password@127.0.0.1:5432/rhema_farm_os_test?schema=public} node --import tsx --test tests/atomicity/*.test.ts",
-    "test:backup": "node --test --test-concurrency=1 tests/backup/*.test.mjs"
+    "test:backup": "node --test --test-concurrency=1 tests/backup/*.test.mjs",
+    "test:migration": "node --test --test-concurrency=1 tests/migration/*.test.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

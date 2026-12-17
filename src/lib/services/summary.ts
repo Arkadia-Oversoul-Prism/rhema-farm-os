@@ -1,7 +1,7 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { hasCapability, type Actor } from "../permissions";
-import { assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { sumByKind, toNumber } from "./common";
 
 function daysAgo(days: number): Date {
@@ -13,15 +13,20 @@ function daysAgo(days: number): Date {
 
 export async function operationalSummary(actor: Actor, divisionId?: string) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view operations.");
+  const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const scope = divisionId ? { divisionId } : divisionScope(ids);
-  const assetScope =
-    divisionId
-      ? { divisionId }
-      : ids !== null && hasOrgWideAccess(actor)
-        ? { OR: [{ divisionId: { in: ids } }, { divisionId: null }] }
-        : divisionScope(ids);
+  const assetScope = divisionId
+    ? { orgId, divisionId }
+    : hasOrgWideAccess(actor)
+      ? { orgId }
+      : { orgId, divisionId: { in: ids ?? [] } };
+  const transactionScope = divisionId
+    ? { orgId, divisionId }
+    : hasOrgWideAccess(actor)
+      ? { orgId }
+      : { orgId, divisionId: { in: ids ?? [] } };
 
   const [divisions, animalsBySpecies, animalsByStatus, groups, units, activeCycles, cohorts, openIncidents, reports, unreviewedReports, tasks, pendingAssets, churchAssets, recentOrders] =
     await Promise.all([
@@ -96,6 +101,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
     .filter((ingredient) => ingredient.reorderLevel !== null && ingredient.balance <= ingredient.reorderLevel);
 
   const finishedGoods = await prisma.finishedGood.findMany({
+    where: { orgId },
     select: { id: true, name: true, unit: true, movements: { select: { kind: true, quantity: true } } }
   });
   const finishedBalances = finishedGoods.map((good) => ({
@@ -107,12 +113,12 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
 
   const salesTotals = await prisma.transaction.groupBy({
     by: ["type"],
-    where: { ...scope, occurredAt: { gte: daysAgo(30) } },
+    where: { ...transactionScope, occurredAt: { gte: daysAgo(30) } },
     _sum: { amount: true }
   });
 
   const unverifiedTransactions = hasCapability(actor, "finance:read")
-    ? await prisma.transaction.count({ where: { ...scope, reviewStatus: "RECORDED" } })
+    ? await prisma.transaction.count({ where: { ...transactionScope, reviewStatus: "RECORDED" } })
     : null;
 
   const recentAudit = hasCapability(actor, "audit:read")

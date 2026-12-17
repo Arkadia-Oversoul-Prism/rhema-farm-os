@@ -65,16 +65,23 @@ export const productInput = z.object({
 export async function createProduct(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to manage products.");
   const data = productInput.parse(input);
+  const orgId = await actorOrgId(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
   if (data.trackStock && !data.finishedGoodId) {
     throw new ApiError(400, "A stock-tracked product must be linked to finished stock.");
   }
-  if (data.finishedGoodId) requireFound(await prisma.finishedGood.findUnique({ where: { id: data.finishedGoodId } }), "Finished stock not found.");
+  const finishedGood = data.finishedGoodId
+    ? requireFound(await prisma.finishedGood.findFirst({ where: { id: data.finishedGoodId, orgId } }), "Finished stock not found.")
+    : null;
+  if (finishedGood?.divisionId && data.divisionId && finishedGood.divisionId !== data.divisionId) {
+    throw new ApiError(400, "The finished stock belongs to another division.");
+  }
 
   return withAudit(
     async (tx) => {
       const product = await tx.product.create({
         data: {
+          orgId,
           divisionId: data.divisionId,
           name: data.name,
           sku: data.sku,
@@ -104,7 +111,7 @@ export async function createProduct(actor: Actor, input: unknown) {
 export async function listProducts(actor: Actor) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view products.");
   return prisma.product.findMany({
-    where: { isActive: true },
+    where: { orgId: await actorOrgId(actor), isActive: true },
     orderBy: { name: "asc" },
     include: { division: { select: { id: true, name: true } }, finishedGood: true }
   });
@@ -156,7 +163,7 @@ export async function createOrder(actor: Actor, input: unknown) {
     const quantity = item.quantity ?? 1;
 
     if (item.productId) {
-      const product = requireFound(await prisma.product.findUnique({ where: { id: item.productId } }), "Product not found.");
+      const product = requireFound(await prisma.product.findFirst({ where: { id: item.productId, orgId } }), "Product not found.");
       if (product.divisionId && product.divisionId !== data.divisionId) {
         throw new ApiError(400, "A product belongs to another division.");
       }
@@ -273,6 +280,7 @@ export const paymentInput = z.object({
 export async function addPayment(actor: Actor, orderId: string, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record payments.");
   const data = paymentInput.parse(input);
+  const orgId = await actorOrgId(actor);
   assertPositive(data.amount, "Amount");
 
   return withSerializable(async (tx) => {
@@ -318,6 +326,7 @@ export async function addPayment(actor: Actor, orderId: string, input: unknown) 
 
     const transaction = await tx.transaction.create({
       data: {
+        orgId,
         accountId: account.id,
         categoryId: category.id,
         divisionId: order.divisionId,
@@ -387,7 +396,7 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
     }
     if (item.productId) {
       const product = requireFound(
-        await tx.product.findUnique({ where: { id: item.productId }, include: { finishedGood: true } }),
+        await tx.product.findFirst({ where: { id: item.productId, orgId: order.division.orgId }, include: { finishedGood: true } }),
         "Product not found."
       );
       if (product.trackStock) {
@@ -407,6 +416,7 @@ async function fulfilWithinTransaction(tx: Prisma.TransactionClient, actor: Acto
         if (balance + 0.0001 < quantity) throw new ApiError(409, "There is not enough finished stock for this order.");
         await tx.stockMovement.create({
           data: {
+            orgId: order.division.orgId,
             kind: "FINISHED_OUT",
             finishedGoodId,
             divisionId: order.divisionId,

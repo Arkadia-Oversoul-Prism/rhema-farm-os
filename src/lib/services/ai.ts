@@ -90,9 +90,10 @@ export async function grantAiAuthorization(actor: Actor, input: unknown) {
   const scopes = [...new Set(data.scopes ?? [AI_SCOPE_READ])];
   if (!scopes.includes(AI_SCOPE_READ)) throw new ApiError(400, "ai:data:read is required.");
 
+  let writeDowngraded = false;
   return withAudit(
-    (tx) =>
-      tx.aiAuthorization.upsert({
+    async (tx) => {
+      const authorization = await tx.aiAuthorization.upsert({
         where: { userId: user.id },
         update: {
           scopes,
@@ -109,13 +110,52 @@ export async function grantAiAuthorization(actor: Actor, input: unknown) {
           note: data.note,
           grantedById: actor.id
         }
-      }),
+      });
+
+      // Removing ai:data:write must not leave a write-scoped connection alive.
+      // Narrow every active grant and revoke its codes/tokens so the client
+      // must re-consent before it can obtain a new token.
+      if (!scopes.includes(AI_SCOPE_WRITE)) {
+        const grants = await tx.aiOAuthGrant.findMany({
+          where: { userId: user.id, revokedAt: null },
+          select: { id: true, scopes: true }
+        });
+        const writeGrantIds = grants.filter((grant) => grant.scopes.includes(AI_SCOPE_WRITE)).map((grant) => grant.id);
+        if (writeGrantIds.length > 0) {
+          writeDowngraded = true;
+          await tx.aiOAuthGrant.updateMany({
+            where: { id: { in: writeGrantIds } },
+            data: { scopes }
+          });
+          await tx.aiAuthorizationCode.updateMany({
+            where: { grantId: { in: writeGrantIds }, usedAt: null },
+            data: { usedAt: new Date() }
+          });
+          await tx.aiRefreshToken.updateMany({
+            where: { grantId: { in: writeGrantIds }, revokedAt: null },
+            data: { revokedAt: new Date() }
+          });
+          await tx.aiAccessToken.updateMany({
+            where: { grantId: { in: writeGrantIds }, revokedAt: null },
+            data: { revokedAt: new Date() }
+          });
+        }
+      }
+
+      return authorization;
+    },
     (authorization) => ({
       actorId: actor.id,
       action: "ai.authorization.grant",
       entityType: "AiAuthorization",
       entityId: authorization.id,
-      context: { userId: user.id, role: user.role, scopes, note: data.note ?? null }
+      context: {
+        userId: user.id,
+        role: user.role,
+        scopes,
+        note: data.note ?? null,
+        writeDowngraded
+      }
     })
   );
 }

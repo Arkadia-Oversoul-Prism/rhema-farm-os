@@ -26,15 +26,25 @@ export const POST = route(async (request) => {
     actor = await requireActor();
   }
 
-  const body = await readBodyWithLimit(request, maxImportBytes() + MULTIPART_OVERHEAD_BYTES);
-  const form = await new Response(new Uint8Array(body), {
-    headers: { "content-type": request.headers.get("content-type") ?? "" }
-  }).formData();
+  const limit = maxImportBytes();
+  const body = await readBodyWithLimit(request, limit + MULTIPART_OVERHEAD_BYTES);
+  let form: FormData;
+  try {
+    form = await new Response(new Uint8Array(body), {
+      headers: { "content-type": request.headers.get("content-type") ?? "" }
+    }).formData();
+  } catch {
+    const declared = Number(request.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > limit) {
+      throw new ApiError(413, "The workbook is larger than the allowed size.");
+    }
+    throw new ApiError(400, "The multipart upload could not be parsed.");
+  }
   const file = form.get("file");
   if (!(file instanceof File)) throw new ApiError(400, "Attach an .xlsx workbook.");
   if (!/\.xlsx$/i.test(file.name)) throw new ApiError(400, "Only .xlsx workbooks are accepted.");
   if (file.size === 0) throw new ApiError(400, "The workbook is empty.");
-  if (file.size > maxImportBytes()) throw new ApiError(413, "The workbook is larger than the allowed size.");
+  if (file.size > limit) throw new ApiError(413, "The workbook is larger than the allowed size.");
 
   const entity = form.get("entity");
   const idempotencyKey = form.get("idempotencyKey");

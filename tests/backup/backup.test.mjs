@@ -51,7 +51,8 @@ function resetTarget() {
   migrate(TARGET_URL);
   psql(
     TARGET_URL,
-    `INSERT INTO "Customer" (id, name, "createdAt") VALUES ('keep-me', 'Keep me', now());`
+    `INSERT INTO "Organisation" (id, name) VALUES ('keep-org', 'Keep Org');
+     INSERT INTO "Customer" (id, name, "orgId", "createdAt") VALUES ('keep-me', 'Keep me', 'keep-org', now());`
   );
   resetMedia();
 }

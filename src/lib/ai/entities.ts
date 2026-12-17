@@ -81,7 +81,10 @@ async function getCustomer(actor: Actor, id: string) {
 }
 
 async function getProduct(actor: Actor, id: string) {
-  const product = requireFound(await prisma.product.findUnique({ where: { id }, include: { division: true } }), "Product not found.");
+  const product = requireFound(
+    await prisma.product.findFirst({ where: { id, orgId: await actorOrgId(actor) }, include: { division: true } }),
+    "Product not found."
+  );
   await scopedDivision(actor, product.divisionId);
   return product;
 }
@@ -131,7 +134,10 @@ async function getObservation(actor: Actor, id: string) {
 
 async function getAsset(actor: Actor, id: string) {
   const asset = requireFound(
-    await prisma.asset.findUnique({ where: { id }, include: { division: true, location: true, agreements: true } }),
+    await prisma.asset.findFirst({
+      where: { id, orgId: await actorOrgId(actor) },
+      include: { division: true, location: true, agreements: true }
+    }),
     "Asset not found."
   );
   await scopedDivision(actor, asset.divisionId);
@@ -151,15 +157,21 @@ async function getBatch(actor: Actor, id: string) {
 }
 
 async function getFinishedGood(actor: Actor, id: string) {
-  const good = requireFound(await prisma.finishedGood.findUnique({ where: { id }, include: { movements: true } }), "Finished good not found.");
+  const good = requireFound(
+    await prisma.finishedGood.findFirst({
+      where: { id, orgId: await actorOrgId(actor) },
+      include: { movements: true }
+    }),
+    "Finished good not found."
+  );
   await scopedDivision(actor, good.divisionId);
   return good;
 }
 
 async function getFinanceTransaction(actor: Actor, id: string) {
   const transaction = requireFound(
-    await prisma.transaction.findUnique({
-      where: { id },
+    await prisma.transaction.findFirst({
+      where: { id, orgId: await actorOrgId(actor) },
       include: { division: true, category: true, account: true, recordedBy: { select: { id: true, name: true } } }
     }),
     "Transaction not found."

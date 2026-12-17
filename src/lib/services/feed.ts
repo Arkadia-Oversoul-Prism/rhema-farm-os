@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, sumByKind, withSerializable } from "./common";
 import { parseDate } from "../http";
@@ -28,10 +28,12 @@ async function ingredientBalance(
  * is genuinely organisation-wide. A movement with no division is resolved
  * through its finished good, so indirect records cannot leak another division.
  */
-async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput | null> {
+async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput> {
+  const orgId = await actorOrgId(actor);
+  if (hasOrgWideAccess(actor)) return { orgId };
   const ids = await visibleDivisionIds(actor);
-  if (ids === null) return null;
   return {
+    orgId,
     OR: [
       { divisionId: { in: ids } },
       { divisionId: null, ingredientId: { not: null }, finishedGoodId: null },
@@ -169,6 +171,7 @@ export async function recordIngredientStock(actor: Actor, input: unknown) {
     }
     const movement = await tx.stockMovement.create({
       data: {
+        orgId,
         kind: data.kind,
         ingredientId: ingredient.id,
         divisionId: data.divisionId,
@@ -322,6 +325,7 @@ export async function createBatch(actor: Actor, input: unknown) {
       });
       await tx.stockMovement.create({
         data: {
+          orgId,
           kind: "INGREDIENT_OUT",
           ingredientId: ingredient.id,
           divisionId: data.divisionId,
@@ -370,14 +374,18 @@ export async function completeBatch(actor: Actor, batchId: string, input: unknow
   assertPositive(data.outputKg, "Output");
 
   const result = await withSerializable(async (tx) => {
-    let finishedGood = await tx.finishedGood.findFirst({ where: { divisionId: batch.divisionId, name: `Feed — ${batch.division.name}` } });
+    const orgId = batch.division.orgId;
+    let finishedGood = await tx.finishedGood.findFirst({
+      where: { orgId, divisionId: batch.divisionId, name: `Feed — ${batch.division.name}` }
+    });
     if (!finishedGood) {
       finishedGood = await tx.finishedGood.create({
-        data: { name: `Feed — ${batch.division.name}`, unit: "kg", divisionId: batch.divisionId }
+        data: { orgId, name: `Feed — ${batch.division.name}`, unit: "kg", divisionId: batch.divisionId }
       });
     }
     await tx.stockMovement.create({
       data: {
+        orgId,
         kind: "FINISHED_IN",
         finishedGoodId: finishedGood.id,
         divisionId: batch.divisionId,
@@ -446,9 +454,13 @@ export async function listBatches(actor: Actor, divisionId?: string) {
 
 export async function listFinishedGoods(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view finished stock.");
+  const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   const goods = await prisma.finishedGood.findMany({
-    where: ids === null ? {} : { OR: [{ divisionId: { in: ids } }, { divisionId: null }] },
+    where: {
+      orgId,
+      ...(ids === null ? {} : { OR: [{ divisionId: { in: ids } }, { divisionId: null }] })
+    },
     orderBy: { name: "asc" },
     include: { product: true }
   });
@@ -462,17 +474,24 @@ export async function listFinishedGoods(actor: Actor) {
 
 export async function listStockMovements(actor: Actor, filter: { ingredientId?: string; finishedGoodId?: string } = {}) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view stock movements.");
+  const orgId = await actorOrgId(actor);
   if (filter.finishedGoodId) {
     const good = requireFound(
-      await prisma.finishedGood.findUnique({ where: { id: filter.finishedGoodId }, select: { divisionId: true } }),
+      await prisma.finishedGood.findFirst({
+        where: { id: filter.finishedGoodId, orgId },
+        select: { divisionId: true }
+      }),
       "Finished stock not found."
     );
     if (good.divisionId) await assertDivisionAccess(actor, good.divisionId, "READ");
   }
+  if (filter.ingredientId) {
+    requireFound(await prisma.ingredient.findFirst({ where: { id: filter.ingredientId, orgId } }), "Ingredient not found.");
+  }
   const visibility = await movementVisibility(actor);
   return prisma.stockMovement.findMany({
     where: {
-      ...(visibility ?? {}),
+      ...visibility,
       ...(filter.ingredientId ? { ingredientId: filter.ingredientId } : {}),
       ...(filter.finishedGoodId ? { finishedGoodId: filter.finishedGoodId } : {})
     },

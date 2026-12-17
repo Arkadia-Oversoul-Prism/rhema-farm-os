@@ -91,6 +91,7 @@ before(async () => {
   ingredientId = ingredient.id;
   await prisma.stockMovement.create({
     data: {
+      orgId: org.id,
       kind: "INGREDIENT_IN",
       ingredientId,
       divisionId: divisionTwo,

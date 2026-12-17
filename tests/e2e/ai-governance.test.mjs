@@ -66,7 +66,12 @@ async function authorize(cookie, clientId, scope = `${READ} ${WRITE}`) {
   });
   const token = await tokenResponse.json();
   assert.equal(tokenResponse.status, 200, JSON.stringify(token));
-  return { accessToken: token.access_token, scopes: consent.data.scopes, writeAllowed: consent.data.writeAllowed };
+  return {
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token,
+    scopes: consent.data.scopes,
+    writeAllowed: consent.data.writeAllowed
+  };
 }
 
 async function mcp(accessToken, method, params) {
@@ -931,4 +936,220 @@ test("regression: existing roles, normal workflows and read-only Daddy behaviour
   assert.equal(daddyWrite.status, 403);
   const daddyRead = await daddyCookie.json("GET", "/api/animals");
   assert.equal(daddyRead.status, 200);
+});
+
+test("organisation isolation: two organisations cannot cross-read or cross-write products, assets, finance, finished goods or stock", async () => {
+  const otherOrg = await db.organisation.create({ data: { name: "Other AI Review Org", currency: "NGN" } });
+  const otherDivision = await db.division.create({
+    data: { orgId: otherOrg.id, name: "Other Division", code: "OTHER" }
+  });
+  const otherLocation = await db.location.create({
+    data: { divisionId: otherDivision.id, name: "Other Store" }
+  });
+  const otherUser = await db.user.create({
+    data: {
+      orgId: otherOrg.id,
+      name: "Other Operator",
+      email: "other-operator@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "ADMIN"
+    }
+  });
+  const otherProduct = await db.product.create({
+    data: { orgId: otherOrg.id, name: "Other Product", category: "OTHER", price: 10 }
+  });
+  const otherFinished = await db.finishedGood.create({
+    data: { orgId: otherOrg.id, name: "Other Finished Good", unit: "kg", divisionId: otherDivision.id }
+  });
+  const otherAsset = await db.asset.create({
+    data: {
+      orgId: otherOrg.id,
+      divisionId: otherDivision.id,
+      locationId: otherLocation.id,
+      name: "Other Asset",
+      category: "EQUIPMENT",
+      createdById: otherUser.id
+    }
+  });
+  const otherAccount = await db.financialAccount.create({ data: { name: "Other Account", kind: "BUSINESS" } });
+  const otherTransaction = await db.transaction.create({
+    data: {
+      orgId: otherOrg.id,
+      accountId: otherAccount.id,
+      divisionId: otherDivision.id,
+      type: "EXPENSE",
+      amount: 12,
+      occurredAt: new Date(),
+      description: "Other organisation expense",
+      recordedById: otherUser.id
+    }
+  });
+  const otherMovement = await db.stockMovement.create({
+    data: {
+      orgId: otherOrg.id,
+      kind: "FINISHED_IN",
+      finishedGoodId: otherFinished.id,
+      divisionId: otherDivision.id,
+      quantity: 2,
+      unit: "kg",
+      recordedById: otherUser.id
+    }
+  });
+
+  for (const entity of ["product", "asset", "finance_transaction", "finished_good", "stock_movement"]) {
+    const listed = expectToolOk(
+      await call(tokens.prestigeClaude.accessToken, "rhema_list_records", { entity })
+    );
+    const rows = Array.isArray(listed) ? listed : [];
+    const ids = new Set(rows.map((row) => row.id));
+    assert.ok(!ids.has(otherProduct.id), `${entity} leaked the other organisation's product`);
+    assert.ok(!ids.has(otherAsset.id), `${entity} leaked the other organisation's asset`);
+    assert.ok(!ids.has(otherTransaction.id), `${entity} leaked the other organisation's transaction`);
+    assert.ok(!ids.has(otherFinished.id), `${entity} leaked the other organisation's finished good`);
+    assert.ok(!ids.has(otherMovement.id), `${entity} leaked the other organisation's stock movement`);
+  }
+
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_get_record", { entity: "product", id: otherProduct.id }),
+    /not found/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_get_record", { entity: "asset", id: otherAsset.id }),
+    /not found/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_get_record", {
+      entity: "finance_transaction",
+      id: otherTransaction.id
+    }),
+    /not found/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_get_record", { entity: "finished_good", id: otherFinished.id }),
+    /not found/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_update_record", {
+      entity: "asset",
+      id: otherAsset.id,
+      values: { name: "Cross-org overwrite" }
+    }),
+    /not found/i
+  );
+
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "product",
+      values: { name: "Cross-org product", category: "OTHER", price: 1, finishedGoodId: otherFinished.id }
+    }),
+    /finished stock not found/i
+  );
+  expectToolError(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "asset",
+      values: { name: "Cross-org asset", category: "EQUIPMENT", locationId: otherLocation.id }
+    }),
+    /location not found/i
+  );
+
+  const ownProduct = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "product",
+      values: { name: "Prestige Own Product", category: "OTHER", price: 1 }
+    })
+  );
+  assert.equal(ownProduct.after.orgId, orgId, "a null-division product must still be owned by the authenticated organisation");
+
+  const ownAsset = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "asset",
+      values: { name: "Prestige Own Asset", category: "EQUIPMENT" }
+    })
+  );
+  assert.equal(ownAsset.after.orgId, orgId, "a null-division asset must still be owned by the authenticated organisation");
+
+  const daddyProducts = expectToolOk(
+    await call(tokens.daddyClaude.accessToken, "rhema_list_records", { entity: "product" })
+  );
+  assert.ok(!daddyProducts.some((row) => row.id === otherProduct.id), "Daddy must not read another organisation's products");
+  const daddyFinance = expectToolOk(
+    await call(tokens.daddyClaude.accessToken, "rhema_list_records", { entity: "finance_transaction" })
+  );
+  assert.ok(!daddyFinance.some((row) => row.id === otherTransaction.id), "Daddy must not read another organisation's finance");
+});
+
+test("downgrading ai:data:write revokes write-scoped tokens and blocks refresh", async () => {
+  const operator = await admin.json("POST", "/api/users", {
+    name: "Downgrade Operator",
+    email: "downgrade@test.local",
+    password: "downgrade-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id]
+  });
+  assert.equal(operator.status, 201, JSON.stringify(operator.data));
+  const grantResponse = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: operator.data.id,
+    scopes: [READ, WRITE]
+  });
+  assert.equal(grantResponse.status, 201, JSON.stringify(grantResponse.data));
+
+  const cookie = createCookieClient(BASE);
+  await cookie.signIn("downgrade@test.local", "downgrade-password-123");
+  const oldToken = await authorize(cookie, clients.claude.client_id);
+
+  const downgrade = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: operator.data.id,
+    scopes: [READ],
+    note: "Downgrade test"
+  });
+  assert.equal(downgrade.status, 201, JSON.stringify(downgrade.data));
+
+  const grant = await db.aiOAuthGrant.findFirstOrThrow({
+    where: { userId: operator.data.id, clientId: clients.claude.client_id }
+  });
+  assert.deepEqual(grant.scopes, [READ], "the active connection must be narrowed to read-only");
+
+  const oldAccess = await mcp(oldToken.accessToken, "tools/call", { name: "rhema_whoami", arguments: {} });
+  assert.equal(oldAccess.status, 401, "an access token issued with write scope must be revoked");
+
+  const refreshResponse = await fetch(`${BASE}/api/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: oldToken.refreshToken,
+      client_id: clients.claude.client_id
+    })
+  });
+  assert.equal(refreshResponse.status, 400, "a refresh token issued with write scope must be revoked");
+
+  const readOnlyToken = await authorize(cookie, clients.claude.client_id, READ);
+  assert.deepEqual(readOnlyToken.scopes, [READ]);
+  expectToolError(
+    await call(readOnlyToken.accessToken, "rhema_create_record", {
+      entity: "animal",
+      values: { divisionId: rab.id, species: "RABBIT", tag: "DOWNGRADE-WRITE" }
+    }),
+    /write|forbidden|not allowed/i
+  );
+});
+
+test("oversized multipart imports return controlled 413 responses", async () => {
+  for (const bytes of [10 * 1024 * 1024 + 1, 13 * 1024 * 1024]) {
+    const form = new FormData();
+    form.set(
+      "file",
+      new Blob([Buffer.alloc(bytes)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+      "oversized.xlsx"
+    );
+    form.set("entity", "animal");
+    form.set("idempotencyKey", `oversized-import-${bytes}`);
+    const response = await fetch(`${BASE}/api/ai/imports`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}` },
+      body: form
+    });
+    const text = await response.text();
+    assert.equal(response.status, 413, `${bytes} bytes: HTTP ${response.status}: ${text}`);
+  }
 });

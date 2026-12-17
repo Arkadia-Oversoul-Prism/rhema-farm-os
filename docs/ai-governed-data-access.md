@@ -171,9 +171,10 @@ The public connection page is served at `/docs/ai-connections`.
 - Access tokens are recorded in `AiAccessToken`; every request rejects a missing, revoked or expired record, not only a valid JWT signature.
 - `POST /api/oauth/revoke` accepts access and refresh tokens with an optional `token_type_hint`; unknown tokens return 200 per RFC 7009, while missing tokens and unsupported hints return 400.
 - Administrators can revoke one AI connection without changing the human's role or password.
-- Request bodies are bounded before parsing: 1 MiB for JSON, 64 KiB for OAuth form posts, 2 MiB for MCP, and the configured upload limit for multipart imports.
+- Request bodies are bounded before parsing: 1 MiB for JSON, 64 KiB for OAuth form posts, 2 MiB for MCP, and the configured upload limit for multipart imports. Route-handler multipart bodies are capped at `AI_IMPORT_MAX_BYTES` + 2 MiB, and oversized or malformed multipart uploads return a controlled 413/400 instead of an unhandled server error.
 - Workbooks pass a ZIP preflight before ExcelJS inflates them: ZIP64, encrypted entries, path traversal, excessive entry counts, per-entry expansion and total expansion are rejected. Worksheet row and column limits are enforced during parsing.
-- Organisation scoping covers shared master data and audit reads: `Supplier`, `Ingredient`, `Recipe`, `Customer` and `AuditEvent` are filtered by the actor's organisation. Cross-organisation reads return not found or forbidden.
+- Organisation scoping covers shared master data, audit reads and operational/sales records: `Supplier`, `Ingredient`, `Recipe`, `Customer`, `AuditEvent`, `Asset`, `Product`, `FinishedGood`, `StockMovement` and `Transaction` are filtered by the actor's organisation. Cross-organisation reads return not found or forbidden.
+- New records with a null division are still owned by the authenticated actor's organisation; a client cannot choose the owning organisation. Cross-organisation foreign keys (for example a product linked to another organisation's finished stock) are rejected.
 
 ## Environment variables
 
@@ -198,7 +199,7 @@ No secret values are committed.
 
 ## Deployment and migration
 
-The migrations are `prisma/migrations/20261217014018_ai_governance` and `prisma/migrations/20261217050000_ai_governance_security`. The security migration adds organisation ownership and the access-token record table; it backfills existing master data before enforcing `NOT NULL`.
+The migrations are `prisma/migrations/20261217014018_ai_governance`, `prisma/migrations/20261217050000_ai_governance_security` and `prisma/migrations/20261217060000_org_ownership`. The security migration adds the access-token record table and organisation ownership for shared master data. The org-ownership migration adds `orgId` to assets, products, finished goods, stock movements and transactions, deriving each row from an unambiguous division or creator. With multiple organisations, an ambiguous historical row aborts the migration for manual reconciliation; it is never assigned arbitrarily.
 
 For a disposable or staging database only:
 
@@ -228,10 +229,11 @@ Executed in the implementation workspace against a disposable PostgreSQL databas
 | --- | --- |
 | `npx tsc --noEmit` | Pass |
 | `npm run test:unit` | 17 passed, 0 failed |
+| `npm run test:migration` | 4 passed, 0 failed (zero, one, ambiguous multi-organisation and unambiguous multi-organisation) |
 | `npm run test:atomic` | 7 passed, 0 failed |
-| `npm run test:e2e` | 27 passed, 0 failed (16 AI governance + 11 existing workflow/regression) |
+| `npm run test:e2e` | 30 passed, 0 failed (19 AI governance + 11 existing workflow/regression) |
+| `npm run test:backup` | 14 passed, 0 failed |
 | `npm run build` | Pass |
-| `npm run test:backup` | Not run in this container: `psql`/`pg_dump` are not installed; unrelated to this change |
 
 The AI end-to-end suite proves:
 
@@ -242,8 +244,9 @@ The AI end-to-end suite proves:
 - Fabricated `actorId`/`userId` arguments are rejected.
 - Invalid tokens, inactive users, revoked access tokens, revoked connections and revoked grants are denied.
 - A read-only consent request stays read-only for Prestige and Praise; re-consent invalidates tokens issued under the old scope.
-- Cross-organisation reads are denied for animals, suppliers, ingredients, customers, recipes and audit events.
-- Cross-organisation reads and writes are denied.
+- Cross-organisation reads and writes are denied for animals, suppliers, ingredients, customers, recipes, audit events, products, assets, finance transactions, finished goods and stock movements. A null-division create is still persisted under the authenticated actor's organisation.
+- Removing `ai:data:write` narrows the active connection and revokes its access and refresh tokens, so a previously issued write token cannot be refreshed.
+- Oversized multipart imports return 413 before any batch is created.
 - Praise cannot read recipes or finance, cannot create finance records, cannot create divisions and cannot write outside his divisions.
 - Bulk operations require a human confirmation, cannot be transferred, expire, reject a changed preview and do not commit twice.
 - Excel rows are validated before commit; duplicates and existing records are detected; the original workbook hash matches the stored file; a duplicate upload is idempotent.
@@ -259,8 +262,8 @@ Created:
 - `src/app/api/mcp/route.ts`, `src/app/api/oauth/*`, `src/app/api/admin/ai-authorizations/*`, `src/app/api/admin/ai-connections/[grantId]/route.ts`, `src/app/api/ai/*`, `src/app/well-known/[...path]/route.ts`.
 - `src/app/oauth/authorize/page.tsx`, `src/app/ai/pending/[id]/page.tsx`, `src/app/admin/ai/page.tsx`, `src/app/docs/ai-connections/page.tsx`.
 - `src/app/actions/ai.ts`.
-- `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`.
-- `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/e2e/ai-governance.test.mjs`.
+- `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`, `prisma/migrations/20261217060000_org_ownership/`.
+- `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/migration/org-migration.test.mjs`, `tests/e2e/ai-governance.test.mjs`.
 
 Changed:
 
@@ -268,7 +271,9 @@ Changed:
 - `src/lib/audit.ts` — transaction-aware audit context and fallback.
 - `src/lib/transaction.ts` — shared transaction/ambient context.
 - `src/lib/permissions.ts`, `src/lib/session.ts`, `src/lib/access.ts` — `orgId` on the actor and organisation-aware division checks.
-- `src/lib/services/animals.ts`, `common.ts`, `summary.ts` — transaction nesting and unassigned asset scope for organisation-wide actors.
+- `src/lib/services/animals.ts`, `common.ts`, `summary.ts`, `assets.ts`, `feed.ts`, `finance.ts`, `sales.ts` — organisation scoping for operational, feed, finance and sales records.
+- `src/lib/ai/entities.ts` — organisation-scoped single-record reads.
+- `next.config.ts` — route-handler multipart body cap in addition to the existing `.well-known` rewrite.
 - `src/app/actions.ts`, `src/app/login/page.tsx` — safe post-login return to the consent page.
 - `src/app/admin/page.tsx` — link to AI access.
 - `next.config.ts` — `.well-known` rewrite.
@@ -277,7 +282,8 @@ Changed:
 
 ## Unresolved limitations
 
-- Shared master data (`Supplier`, `Ingredient`, `Recipe`, `Customer`) and `AuditEvent` now carry an organisation owner and are scoped in reads, writes and imports. `AuditEvent.orgId` remains nullable for client-registration events that have no human actor.
+- Shared master data (`Supplier`, `Ingredient`, `Recipe`, `Customer`), `AuditEvent`, `Asset`, `Product`, `FinishedGood`, `StockMovement` and `Transaction` now carry an organisation owner and are scoped in reads, writes and imports. `AuditEvent.orgId` remains nullable for client-registration events that have no human actor.
+- The org-ownership migration aborts on ambiguous multi-organisation historical data. An operator must supply an explicit mapping before retrying; do not edit the migration to guess an owner.
 - The AI grant has two scopes (`ai:data:read`, `ai:data:write`), not per-entity scopes. Per-entity limits come from the existing role, division and service rules.
 - OAuth consent is explicit: the server issues only the requested scopes that the account is allowed to hold. Re-consent revokes older codes and tokens for that connection. Access tokens are tracked server-side so revocation takes effect immediately.
 - Remote MCP and connector support varies by vendor and plan; the tests exercise the standards-based boundary with real OAuth and MCP calls, not the vendor-hosted UI.

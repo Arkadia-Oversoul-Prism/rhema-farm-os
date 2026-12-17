@@ -737,6 +737,7 @@ test("J. feed inventory is isolated by division, including indirect stock moveme
   try {
     indirect = await prisma.stockMovement.create({
       data: {
+        orgId: feedMillGood.orgId,
         kind: "FINISHED_IN",
         finishedGoodId: feedMillGood.id,
         divisionId: null,

@@ -36,13 +36,62 @@ CREATE TABLE "AiAccessToken" (
 );
 
 
--- Backfill existing rows before enforcing organisation-scoped reads.
-UPDATE "Supplier" SET "orgId" = (SELECT "id" FROM "Organisation" ORDER BY "createdAt" ASC LIMIT 1) WHERE "orgId" IS NULL;
-UPDATE "Ingredient" SET "orgId" = (SELECT "id" FROM "Organisation" ORDER BY "createdAt" ASC LIMIT 1) WHERE "orgId" IS NULL;
-UPDATE "Recipe" SET "orgId" = (SELECT "id" FROM "Organisation" ORDER BY "createdAt" ASC LIMIT 1) WHERE "orgId" IS NULL;
-UPDATE "Customer" SET "orgId" = (SELECT "id" FROM "Organisation" ORDER BY "createdAt" ASC LIMIT 1) WHERE "orgId" IS NULL;
-UPDATE "AuditEvent" a SET "orgId" = u."orgId" FROM "User" u WHERE a."actorId" = u."id" AND a."orgId" IS NULL;
-UPDATE "AiRefreshToken" r SET "scopes" = g."scopes" FROM "AiOAuthGrant" g WHERE r."grantId" = g."id" AND (r."scopes" IS NULL OR cardinality(r."scopes") = 0);
+-- Backfill existing rows only when ownership is unambiguous. Never assign
+-- historical records to an arbitrary "first" organisation: with multiple
+-- organisations, unresolved rows abort the migration for explicit mapping.
+DO $$
+DECLARE
+  org_count integer;
+  sole_org text;
+  unresolved integer;
+BEGIN
+  SELECT count(*), min("id") INTO org_count, sole_org FROM "Organisation";
+
+  IF org_count = 0 THEN
+    SELECT
+      (SELECT count(*) FROM "Supplier") +
+      (SELECT count(*) FROM "Ingredient") +
+      (SELECT count(*) FROM "Recipe") +
+      (SELECT count(*) FROM "Customer")
+    INTO unresolved;
+    IF unresolved > 0 THEN
+      RAISE EXCEPTION 'Cannot assign existing master data: no Organisation exists. Create an Organisation or map the rows explicitly.';
+    END IF;
+  ELSIF org_count = 1 THEN
+    UPDATE "Supplier" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+    UPDATE "Ingredient" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+    UPDATE "Recipe" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+    UPDATE "Customer" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+  ELSE
+    -- Only derive ownership from an existing, unambiguous relation.
+    UPDATE "Customer" c SET "orgId" = u."orgId"
+      FROM "User" u WHERE c."createdById" = u."id" AND c."orgId" IS NULL;
+    UPDATE "Recipe" r SET "orgId" = u."orgId"
+      FROM "User" u WHERE r."createdById" = u."id" AND r."orgId" IS NULL;
+    UPDATE "Ingredient" i SET "orgId" = s."orgId"
+      FROM "Supplier" s WHERE i."supplierId" = s."id" AND i."orgId" IS NULL AND s."orgId" IS NOT NULL;
+
+    SELECT
+      (SELECT count(*) FROM "Supplier" WHERE "orgId" IS NULL) +
+      (SELECT count(*) FROM "Ingredient" WHERE "orgId" IS NULL) +
+      (SELECT count(*) FROM "Recipe" WHERE "orgId" IS NULL) +
+      (SELECT count(*) FROM "Customer" WHERE "orgId" IS NULL)
+    INTO unresolved;
+    IF unresolved > 0 THEN
+      RAISE EXCEPTION 'Cannot assign existing master data to multiple organisations without an explicit mapping (% unresolved rows).', unresolved;
+    END IF;
+  END IF;
+
+  UPDATE "AuditEvent" a SET "orgId" = u."orgId"
+    FROM "User" u WHERE a."actorId" = u."id" AND a."orgId" IS NULL;
+  IF org_count = 1 THEN
+    UPDATE "AuditEvent" SET "orgId" = sole_org WHERE "orgId" IS NULL;
+  END IF;
+
+  UPDATE "AiRefreshToken" r SET "scopes" = g."scopes"
+    FROM "AiOAuthGrant" g
+    WHERE r."grantId" = g."id" AND (r."scopes" IS NULL OR cardinality(r."scopes") = 0);
+END $$;
 
 -- Organisation ownership is mandatory for shared master data.
 ALTER TABLE "Supplier" ALTER COLUMN "orgId" SET NOT NULL;
