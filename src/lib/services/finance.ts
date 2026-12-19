@@ -73,7 +73,16 @@ export async function createTransaction(actor: Actor, input: unknown) {
     if (category.type !== data.type) throw new ApiError(400, "The category does not match the transaction type.");
   }
   if (data.orderId) {
-    requireFound(await prisma.order.findFirst({ where: { id: data.orderId, division: { orgId } } }), "Order not found.");
+    const order = requireFound(
+      await prisma.order.findFirst({
+        where: { id: data.orderId, division: { orgId } },
+        select: { divisionId: true }
+      }),
+      "Order not found."
+    );
+    if (data.divisionId && order.divisionId !== data.divisionId) {
+      throw new ApiError(400, "The order belongs to another division.");
+    }
   }
   if (data.customerId) {
     requireFound(await prisma.customer.findFirst({ where: { id: data.customerId, orgId } }), "Customer not found.");
@@ -151,7 +160,7 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
     ? { orgId }
     : { orgId, OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] };
 
-  return prisma.transaction.findMany({
+  const transactions = await prisma.transaction.findMany({
     where: {
       ...scope,
       ...(data.divisionId ? { divisionId: data.divisionId } : {}),
@@ -172,9 +181,19 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
       division: { select: { id: true, name: true } },
       category: true,
       account: true,
-      recordedBy: { select: { id: true, name: true } },
+      recordedBy: { select: { id: true, name: true, orgId: true } },
       evidence: { where: evidenceWhere }
     }
+  });
+  return transactions.map((transaction) => {
+    const recorderVisible = transaction.recordedBy.orgId === orgId;
+    return {
+      ...transaction,
+      recordedById: recorderVisible ? transaction.recordedById : null,
+      recordedBy: recorderVisible
+        ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name }
+        : null
+    };
   });
 }
 

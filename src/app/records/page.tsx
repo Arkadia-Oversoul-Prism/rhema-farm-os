@@ -167,7 +167,7 @@ export default async function RecordsPage({
               <div>
                 <strong>{report.division.name}</strong>
                 <div className="muted">
-                  {report.author.name} · {shortDate(report.reportDate)}
+                  {report.author?.name ?? "Unknown"} · {shortDate(report.reportDate)}
                 </div>
               </div>
               <span className={report.status === "REVIEWED" ? "badge ok" : "badge warn"}>{label(report.status)}</span>

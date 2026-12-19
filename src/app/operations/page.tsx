@@ -102,7 +102,7 @@ export default async function OperationsPage({
                 <div>
                   <strong>{report.division.name}</strong>
                   <div className="muted">
-                    {report.author.name} · {shortDate(report.reportDate)}
+                    {report.author?.name ?? "Unknown"} · {shortDate(report.reportDate)}
                   </div>
                   {report.workCompleted ? <div className="muted">{report.workCompleted.slice(0, 120)}</div> : null}
                 </div>

@@ -118,7 +118,7 @@ export async function createUser(actor: Actor, input: unknown) {
   const orgId = await actorOrgId(actor);
   const email = data.email.toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) throw new ApiError(409, "An account with that email already exists.");
+  if (existing) throw new ApiError(409, "Those account details cannot be used.");
 
   const divisionIds = [...new Set(data.divisionIds ?? [])];
   if (divisionIds.length > 0) {
@@ -168,7 +168,10 @@ export async function listUsers(actor: Actor) {
       isActive: true,
       canAccessRecipes: true,
       canAccessFinance: true,
-      divisionAccess: { include: { division: { select: { id: true, name: true } } } }
+      divisionAccess: {
+        where: { division: { orgId: await actorOrgId(actor) } },
+        include: { division: { select: { id: true, name: true } } }
+      }
     }
   });
 }

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound, withSerializable } from "./common";
 import { parseDate } from "../http";
@@ -53,7 +53,7 @@ export async function createUnit(actor: Actor, input: unknown) {
 export async function listUnits(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
-  return prisma.aquacultureUnit.findMany({
+  const units = await prisma.aquacultureUnit.findMany({
     where: divisionId ? { divisionId } : divisionScope(ids),
     orderBy: { name: "asc" },
     include: {
@@ -62,12 +62,59 @@ export async function listUnits(actor: Actor, divisionId?: string) {
       incidents: { where: { status: { not: "RESOLVED" } }, orderBy: { startedAt: "desc" } }
     }
   });
+  const visibleLocations = await visibleLocationIds(
+    actor,
+    [...new Set(units.map((unit) => unit.locationId).filter((id): id is string => Boolean(id)))]
+  );
+  const cycles = await cycleUnitMap(
+    [...new Set(units.flatMap((unit) => unit.incidents.map((incident) => incident.cycleId)).filter((id): id is string => Boolean(id)))]
+  );
+  return units.map((unit) => ({
+    ...unit,
+    locationId: unit.locationId && visibleLocations.has(unit.locationId) ? unit.locationId : null,
+    incidents: unit.incidents.map((incident) => ({
+      ...incident,
+      cycleId: incident.cycleId && cycles.get(incident.cycleId) === unit.id ? incident.cycleId : null
+    }))
+  }));
 }
 
 async function loadUnitForWrite(actor: Actor, unitId: string) {
   const unit = requireFound(await prisma.aquacultureUnit.findUnique({ where: { id: unitId } }), "Unit not found.");
   await assertDivisionAccess(actor, unit.divisionId, "WRITE");
   return unit;
+}
+
+export async function visibleLocationIds(actor: Actor, locationIds: string[]): Promise<Set<string>> {
+  if (locationIds.length === 0) return new Set();
+  const ids = await visibleDivisionIds(actor);
+  const locations = await prisma.location.findMany({
+    where: {
+      id: { in: locationIds },
+      division: { orgId: await actorOrgId(actor) },
+      ...(ids === null ? {} : { divisionId: { in: ids } })
+    },
+    select: { id: true }
+  });
+  return new Set(locations.map((location) => location.id));
+}
+
+export async function cycleUnitMap(cycleIds: string[]): Promise<Map<string, string>> {
+  if (cycleIds.length === 0) return new Map();
+  const cycles = await prisma.aquacultureCycle.findMany({
+    where: { id: { in: cycleIds } },
+    select: { id: true, unitId: true }
+  });
+  return new Map(cycles.map((cycle) => [cycle.id, cycle.unitId]));
+}
+
+export async function cohortUnitMap(cohortIds: string[]): Promise<Map<string, string>> {
+  if (cohortIds.length === 0) return new Map();
+  const cohorts = await prisma.fishCohort.findMany({
+    where: { id: { in: cohortIds } },
+    select: { id: true, cycle: { select: { unitId: true } } }
+  });
+  return new Map(cohorts.map((cohort) => [cohort.id, cohort.cycle.unitId]));
 }
 
 export const cycleInput = z.object({
@@ -114,7 +161,7 @@ export async function listCycles(actor: Actor, unitId?: string) {
     await assertDivisionAccess(actor, unit.divisionId, "READ");
   }
   const ids = await visibleDivisionIds(actor);
-  return prisma.aquacultureCycle.findMany({
+  const cycles = await prisma.aquacultureCycle.findMany({
     where: unitId
       ? { unitId }
       : ids === null
@@ -122,11 +169,26 @@ export async function listCycles(actor: Actor, unitId?: string) {
         : { unit: { divisionId: { in: ids } } },
     orderBy: { startedAt: "desc" },
     include: {
-      unit: { select: { id: true, name: true, type: true, divisionId: true } },
+      unit: { select: { id: true, name: true, type: true, divisionId: true, locationId: true } },
       cohorts: true,
       incidents: { where: { status: { not: "RESOLVED" } } }
     }
   });
+  const visibleLocations = await visibleLocationIds(
+    actor,
+    [...new Set(cycles.map((cycle) => cycle.unit.locationId).filter((id): id is string => Boolean(id)))]
+  );
+  return cycles.map((cycle) => ({
+    ...cycle,
+    unit: {
+      ...cycle.unit,
+      locationId: cycle.unit.locationId && visibleLocations.has(cycle.unit.locationId) ? cycle.unit.locationId : null
+    },
+    incidents: cycle.incidents.map((incident) => ({
+      ...incident,
+      cycleId: incident.cycleId === cycle.id ? incident.cycleId : null
+    }))
+  }));
 }
 
 export const cohortInput = z.object({
@@ -371,13 +433,28 @@ export async function listIncidents(actor: Actor, filter: { unitId?: string; sta
     await assertDivisionAccess(actor, unit.divisionId, "READ");
   }
   const ids = await visibleDivisionIds(actor);
-  return prisma.aquacultureIncident.findMany({
+  const incidents = await prisma.aquacultureIncident.findMany({
     where: {
       ...(filter.unitId ? { unitId: filter.unitId } : ids === null ? {} : { unit: { divisionId: { in: ids } } }),
       ...(filter.status ? { status: filter.status as never } : {})
     },
     orderBy: { startedAt: "desc" },
     take: 100,
-    include: { unit: { select: { id: true, name: true, divisionId: true } } }
+    include: { unit: { select: { id: true, name: true, divisionId: true, locationId: true } } }
   });
+  const visibleLocations = await visibleLocationIds(
+    actor,
+    [...new Set(incidents.map((incident) => incident.unit.locationId).filter((id): id is string => Boolean(id)))]
+  );
+  const cycles = await cycleUnitMap(
+    [...new Set(incidents.map((incident) => incident.cycleId).filter((id): id is string => Boolean(id)))]
+  );
+  return incidents.map((incident) => ({
+    ...incident,
+    cycleId: incident.cycleId && cycles.get(incident.cycleId) === incident.unitId ? incident.cycleId : null,
+    unit: {
+      ...incident.unit,
+      locationId: incident.unit.locationId && visibleLocations.has(incident.unit.locationId) ? incident.unit.locationId : null
+    }
+  }));
 }

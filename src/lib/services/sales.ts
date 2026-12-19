@@ -120,18 +120,24 @@ export async function createProduct(actor: Actor, input: unknown) {
 
 export async function listProducts(actor: Actor) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view products.");
+  const orgId = await actorOrgId(actor);
+  const ids = await visibleDivisionIds(actor);
+  const visible = ids === null ? null : new Set(ids);
   const products = await prisma.product.findMany({
-    where: { orgId: await actorOrgId(actor), isActive: true },
+    where: { orgId, isActive: true },
     orderBy: { name: "asc" },
     include: { division: { select: { id: true, name: true } }, finishedGood: true }
   });
-  if (hasOrgWideAccess(actor)) return products;
-  const ids = new Set((await visibleDivisionIds(actor)) ?? []);
-  return products.filter(
-    (product) =>
-      (!product.divisionId || ids.has(product.divisionId)) &&
-      (!product.finishedGood?.divisionId || ids.has(product.finishedGood.divisionId))
-  );
+  return products
+    .filter(
+      (product) =>
+        (visible === null || !product.divisionId || visible.has(product.divisionId)) &&
+        (visible === null || !product.finishedGood?.divisionId || visible.has(product.finishedGood.divisionId))
+    )
+    .map((product) => ({
+      ...product,
+      finishedGood: product.finishedGood?.orgId === orgId ? product.finishedGood : null
+    }));
 }
 
 export const orderInput = z.object({
@@ -285,23 +291,64 @@ export async function getOrder(actor: Actor, orderId: string) {
     include: {
       customer: true,
       division: { select: { id: true, name: true } },
-      items: { include: { product: true, animal: { select: { id: true, tag: true, name: true, status: true } }, cohort: true } },
+      items: {
+        include: {
+          product: true,
+          animal: { select: { id: true, tag: true, name: true, status: true, divisionId: true } },
+          cohort: { include: { cycle: { select: { unit: { select: { divisionId: true } } } } } }
+        }
+      },
       payments: { orderBy: { paidAt: "desc" } },
       deliveries: { orderBy: { createdAt: "desc" } }
     }
   });
   const found = requireFound(order, "Order not found.");
   await assertDivisionAccess(actor, found.divisionId, "READ");
-  if (found.customer.orgId !== (await actorOrgId(actor))) throw new ApiError(404, "Order not found.");
-  if (!hasOrgWideAccess(actor)) {
-    const ids = new Set((await visibleDivisionIds(actor)) ?? []);
-    found.items = found.items.map((item) => ({
-      ...item,
-      product:
-        item.product && (!item.product.divisionId || ids.has(item.product.divisionId)) ? item.product : null
-    }));
-  }
-  return found;
+  const orgId = await actorOrgId(actor);
+  if (found.customer.orgId !== orgId) throw new ApiError(404, "Order not found.");
+  const ids = await visibleDivisionIds(actor);
+  const visible = ids === null ? null : new Set(ids);
+  return {
+    ...found,
+    items: found.items.map((item) => {
+      const productVisible = Boolean(
+        item.product &&
+          item.product.orgId === orgId &&
+          (!item.product.divisionId || visible === null || visible.has(item.product.divisionId))
+      );
+      const animalVisible = Boolean(
+        item.animal && (visible === null || visible.has(item.animal.divisionId))
+      );
+      const cohortDivisionId = item.cohort?.cycle.unit.divisionId;
+      const cohortVisible = Boolean(
+        item.cohort && (visible === null || (cohortDivisionId !== undefined && visible.has(cohortDivisionId)))
+      );
+      return {
+        ...item,
+        productId: productVisible ? item.productId : null,
+        product: productVisible ? item.product : null,
+        animalId: animalVisible ? item.animalId : null,
+        animal: animalVisible && item.animal
+          ? { id: item.animal.id, tag: item.animal.tag, name: item.animal.name, status: item.animal.status }
+          : null,
+        cohortId: cohortVisible ? item.cohortId : null,
+        cohort: cohortVisible && item.cohort
+          ? {
+              id: item.cohort.id,
+              cycleId: item.cohort.cycleId,
+              label: item.cohort.label,
+              quantity: item.cohort.quantity,
+              currentQuantity: item.cohort.currentQuantity,
+              avgWeightG: item.cohort.avgWeightG,
+              stage: item.cohort.stage,
+              stockedAt: item.cohort.stockedAt,
+              notes: item.cohort.notes,
+              createdAt: item.cohort.createdAt
+            }
+          : null
+      };
+    })
+  };
 }
 
 export const paymentInput = z.object({
@@ -594,8 +641,9 @@ export async function listOrders(actor: Actor, filter: unknown = {}) {
   const data = orderFilter.parse(filter);
   const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
+  const visible = ids === null ? null : new Set(ids);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
-  return prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where: {
       ...(data.divisionId ? { divisionId: data.divisionId } : divisionScope(ids)),
       customer: { orgId },
@@ -607,8 +655,42 @@ export async function listOrders(actor: Actor, filter: unknown = {}) {
     include: {
       customer: { select: { id: true, name: true, phone: true } },
       division: { select: { id: true, name: true } },
-      items: true,
+      items: {
+        include: {
+          product: { select: { orgId: true, divisionId: true } },
+          animal: { select: { divisionId: true } },
+          cohort: { select: { cycle: { select: { unit: { select: { divisionId: true } } } } } }
+        }
+      },
       deliveries: { orderBy: { createdAt: "desc" }, take: 1 }
     }
   });
+  return orders.map((order) => ({
+    ...order,
+    items: order.items.map((item) => {
+      const productVisible = Boolean(
+        item.product &&
+          item.product.orgId === orgId &&
+          (!item.product.divisionId || visible === null || visible.has(item.product.divisionId))
+      );
+      const animalVisible = Boolean(
+        item.animal && (visible === null || visible.has(item.animal.divisionId))
+      );
+      const cohortDivisionId = item.cohort?.cycle.unit.divisionId;
+      const cohortVisible = Boolean(
+        item.cohort && (visible === null || (cohortDivisionId !== undefined && visible.has(cohortDivisionId)))
+      );
+      return {
+        id: item.id,
+        orderId: item.orderId,
+        productId: productVisible ? item.productId : null,
+        animalId: animalVisible ? item.animalId : null,
+        cohortId: cohortVisible ? item.cohortId : null,
+        description: item.description,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        lineTotal: item.lineTotal
+      };
+    })
+  }));
 }

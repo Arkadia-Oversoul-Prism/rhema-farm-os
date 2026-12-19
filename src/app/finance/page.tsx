@@ -144,7 +144,7 @@ export default async function FinancePage({
                   {transaction.division ? ` · ${transaction.division.name}` : ""}
                 </div>
                 <div className="muted">
-                  {label(transaction.method)} · recorded by {transaction.recordedBy.name}
+                  {label(transaction.method)} · recorded by {transaction.recordedBy?.name ?? "Unknown"}
                   {transaction.category ? ` · ${transaction.category.name}` : ""}
                 </div>
               </div>

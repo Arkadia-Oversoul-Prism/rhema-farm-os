@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
@@ -222,10 +222,38 @@ export async function listAnimals(actor: Actor, filter: unknown = {}) {
       location: { select: { id: true, name: true, divisionId: true } }
     }
   });
-  return animals.map((animal) => ({
-    ...animal,
-    location: animal.location && ids !== null && !ids.includes(animal.location.divisionId) ? null : animal.location
-  }));
+  const orgId = await actorOrgId(actor);
+  const parentIds = [...new Set(animals.flatMap((animal) => [animal.damId, animal.sireId]).filter((id): id is string => Boolean(id)))];
+  const litterIds = [...new Set(animals.map((animal) => animal.litterId).filter((id): id is string => Boolean(id)))];
+  const [parents, litters] = await Promise.all([
+    parentIds.length === 0
+      ? Promise.resolve([])
+      : prisma.animal.findMany({
+          where: { id: { in: parentIds }, division: { orgId }, ...(ids === null ? {} : { divisionId: { in: ids } }) },
+          select: { id: true }
+        }),
+    litterIds.length === 0
+      ? Promise.resolve([])
+      : prisma.litter.findMany({
+          where: { id: { in: litterIds }, division: { orgId }, ...(ids === null ? {} : { divisionId: { in: ids } }) },
+          select: { id: true }
+        })
+  ]);
+  const visibleParents = new Set(parents.map((parent) => parent.id));
+  const visibleLitters = new Set(litters.map((litter) => litter.id));
+  return animals.map((animal) => {
+    const locationVisible = Boolean(
+      animal.location && (ids === null || ids.includes(animal.location.divisionId))
+    );
+    return {
+      ...animal,
+      locationId: locationVisible ? animal.locationId : null,
+      location: locationVisible ? animal.location : null,
+      damId: animal.damId && visibleParents.has(animal.damId) ? animal.damId : null,
+      sireId: animal.sireId && visibleParents.has(animal.sireId) ? animal.sireId : null,
+      litterId: animal.litterId && visibleLitters.has(animal.litterId) ? animal.litterId : null
+    };
+  });
 }
 
 export async function getAnimal(actor: Actor, animalId: string) {
@@ -257,9 +285,42 @@ export async function getAnimal(actor: Actor, animalId: string) {
   await assertDivisionAccess(actor, found.divisionId, "READ");
   if (found.location && ids !== null && !ids.includes(found.location.divisionId)) {
     found.location = null;
+    found.locationId = null;
   }
   if (found.litter && ids !== null && !ids.includes(found.litter.divisionId)) {
     found.litter = null;
+    found.litterId = null;
+  }
+  const parentIds = [found.damId, found.sireId].filter((id): id is string => Boolean(id));
+  if (parentIds.length > 0) {
+    const orgId = await actorOrgId(actor);
+    const parents = await prisma.animal.findMany({
+      where: { id: { in: parentIds }, division: { orgId }, ...(ids === null ? {} : { divisionId: { in: ids } }) },
+      select: { id: true }
+    });
+    const visibleParents = new Set(parents.map((parent) => parent.id));
+    found.damId = found.damId && visibleParents.has(found.damId) ? found.damId : null;
+    found.sireId = found.sireId && visibleParents.has(found.sireId) ? found.sireId : null;
+  }
+  const movementLocationIds = [
+    ...new Set(
+      found.movements.flatMap((movement) => [movement.fromLocationId, movement.toLocationId]).filter((id): id is string => Boolean(id))
+    )
+  ];
+  if (movementLocationIds.length > 0) {
+    const orgId = await actorOrgId(actor);
+    const locations = await prisma.location.findMany({
+      where: { id: { in: movementLocationIds }, division: { orgId } },
+      select: { id: true, divisionId: true }
+    });
+    const visibleLocations = new Set(
+      locations.filter((location) => ids === null || ids.includes(location.divisionId)).map((location) => location.id)
+    );
+    found.movements = found.movements.map((movement) => ({
+      ...movement,
+      fromLocationId: movement.fromLocationId && visibleLocations.has(movement.fromLocationId) ? movement.fromLocationId : null,
+      toLocationId: movement.toLocationId && visibleLocations.has(movement.toLocationId) ? movement.toLocationId : null
+    }));
   }
   return found;
 }
@@ -409,8 +470,24 @@ export async function listBreedingEvents(actor: Actor, divisionId?: string) {
     take: 100,
     include: { litters: true }
   });
+  const parentIds = [...new Set(events.flatMap((event) => [event.damId, event.sireId]).filter((id): id is string => Boolean(id)))];
+  const visibleParents = new Set<string>();
+  if (parentIds.length > 0) {
+    const orgId = await actorOrgId(actor);
+    const parents = await prisma.animal.findMany({
+      where: {
+        id: { in: parentIds },
+        division: { orgId },
+        ...(ids === null ? {} : { divisionId: { in: ids } })
+      },
+      select: { id: true }
+    });
+    for (const parent of parents) visibleParents.add(parent.id);
+  }
   return events.map((event) => ({
     ...event,
+    damId: event.damId && visibleParents.has(event.damId) ? event.damId : null,
+    sireId: event.sireId && visibleParents.has(event.sireId) ? event.sireId : null,
     litters: ids === null ? event.litters : event.litters.filter((litter) => ids.includes(litter.divisionId))
   }));
 }
@@ -580,9 +657,26 @@ export async function createAnimalGroup(actor: Actor, input: unknown) {
 export async function listAnimalGroups(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
-  return prisma.animalGroup.findMany({
+  const groups = await prisma.animalGroup.findMany({
     where: divisionId ? { divisionId } : divisionScope(ids),
     orderBy: { createdAt: "desc" },
     include: { division: { select: { id: true, name: true } }, breed: true }
   });
+  const locationIds = [...new Set(groups.map((group) => group.locationId).filter((id): id is string => Boolean(id)))];
+  const locations =
+    locationIds.length === 0
+      ? []
+      : await prisma.location.findMany({
+          where: {
+            id: { in: locationIds },
+            division: { orgId: await actorOrgId(actor) },
+            ...(ids === null ? {} : { divisionId: { in: ids } })
+          },
+          select: { id: true }
+        });
+  const visibleLocations = new Set(locations.map((location) => location.id));
+  return groups.map((group) => ({
+    ...group,
+    locationId: group.locationId && visibleLocations.has(group.locationId) ? group.locationId : null
+  }));
 }

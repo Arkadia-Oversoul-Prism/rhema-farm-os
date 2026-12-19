@@ -146,7 +146,13 @@ export async function listIngredients(actor: Actor) {
         where: { ingredientId: ingredient.id, ...(visibility ?? {}) },
         select: { kind: true, quantity: true }
       });
-      return { ...ingredient, balance: sumByKind(rows, ["INGREDIENT_IN", "ADJUSTMENT"], ["INGREDIENT_OUT"]) };
+      const supplierVisible = Boolean(ingredient.supplier && ingredient.supplier.orgId === orgId);
+      return {
+        ...ingredient,
+        supplierId: supplierVisible ? ingredient.supplierId : null,
+        supplier: supplierVisible ? ingredient.supplier : null,
+        balance: sumByKind(rows, ["INGREDIENT_IN", "ADJUSTMENT"], ["INGREDIENT_OUT"])
+      };
     })
   );
 }
@@ -266,11 +272,13 @@ export async function createRecipe(actor: Actor, input: unknown) {
 
 export async function listRecipes(actor: Actor) {
   if (!hasCapability(actor, "recipe:read")) throw new ApiError(403, "Recipe access is restricted.");
-  return prisma.recipe.findMany({
-    where: { orgId: await actorOrgId(actor) },
+  const orgId = await actorOrgId(actor);
+  const recipes = await prisma.recipe.findMany({
+    where: { orgId },
     orderBy: [{ name: "asc" }, { version: "desc" }],
-    include: { items: { include: { ingredient: { select: { id: true, name: true, unit: true } } } } }
+    include: { items: { include: { ingredient: { select: { id: true, name: true, unit: true, orgId: true } } } } }
   });
+  return recipes.filter((recipe) => recipe.items.every((item) => item.ingredient.orgId === orgId));
 }
 
 export const batchInput = z.object({
@@ -449,23 +457,30 @@ export async function completeBatch(actor: Actor, batchId: string, input: unknow
 export async function listBatches(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
+  const orgId = await actorOrgId(actor);
   const canSeeRecipe = hasCapability(actor, "recipe:read");
-  return prisma.productionBatch.findMany({
+  const batches = await prisma.productionBatch.findMany({
     where: divisionId ? { divisionId } : divisionScope(ids),
     orderBy: { plannedAt: "desc" },
     take: 100,
     include: {
       division: { select: { id: true, name: true } },
-      items: { include: { ingredient: { select: { id: true, name: true, unit: true } } } },
-      recipe: canSeeRecipe ? { select: { id: true, name: true, version: true } } : false
+      items: { include: { ingredient: { select: { id: true, name: true, unit: true, orgId: true } } } },
+      recipe: canSeeRecipe ? { select: { id: true, name: true, version: true, orgId: true } } : false
     }
   });
+  return batches.filter(
+    (batch) =>
+      (!batch.recipe || batch.recipe.orgId === orgId) &&
+      batch.items.every((item) => item.ingredient.orgId === orgId)
+  );
 }
 
 export async function listFinishedGoods(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view finished stock.");
   const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
+  const visible = ids === null ? null : new Set(ids);
   const scope: FinishedGoodBalanceScope = hasOrgWideAccess(actor)
     ? { orgId }
     : { orgId, divisionIds: ids ?? [] };
@@ -475,10 +490,19 @@ export async function listFinishedGoods(actor: Actor) {
     include: { product: true }
   });
   return Promise.all(
-    goods.map(async (good) => ({
-      ...good,
-      balance: await finishedGoodBalance(good.id, scope)
-    }))
+    goods.map(async (good) => {
+      const productVisible = Boolean(
+        good.product &&
+          good.product.orgId === orgId &&
+          (!good.product.divisionId || visible === null || visible.has(good.product.divisionId))
+      );
+      return {
+        ...good,
+        productId: productVisible ? good.productId : null,
+        product: productVisible ? good.product : null,
+        balance: await finishedGoodBalance(good.id, scope)
+      };
+    })
   );
 }
 
@@ -499,7 +523,9 @@ export async function listStockMovements(actor: Actor, filter: { ingredientId?: 
     requireFound(await prisma.ingredient.findFirst({ where: { id: filter.ingredientId, orgId } }), "Ingredient not found.");
   }
   const visibility = await movementVisibility(actor);
-  return prisma.stockMovement.findMany({
+  const ids = await visibleDivisionIds(actor);
+  const visible = ids === null ? null : new Set(ids);
+  const movements = await prisma.stockMovement.findMany({
     where: {
       ...visibility,
       ...(filter.ingredientId ? { ingredientId: filter.ingredientId } : {}),
@@ -508,8 +534,27 @@ export async function listStockMovements(actor: Actor, filter: { ingredientId?: 
     orderBy: { occurredAt: "desc" },
     take: 200,
     include: {
-      ingredient: { select: { id: true, name: true, unit: true } },
-      finishedGood: { select: { id: true, name: true, unit: true } }
+      ingredient: { select: { id: true, name: true, unit: true, orgId: true } },
+      finishedGood: { select: { id: true, name: true, unit: true, orgId: true, divisionId: true } }
     }
+  });
+  return movements.map((movement) => {
+    const ingredientVisible = Boolean(movement.ingredient && movement.ingredient.orgId === orgId);
+    const finishedGoodVisible = Boolean(
+      movement.finishedGood &&
+        movement.finishedGood.orgId === orgId &&
+        (!movement.finishedGood.divisionId || visible === null || visible.has(movement.finishedGood.divisionId))
+    );
+    return {
+      ...movement,
+      ingredientId: ingredientVisible ? movement.ingredientId : null,
+      ingredient: ingredientVisible && movement.ingredient
+        ? { id: movement.ingredient.id, name: movement.ingredient.name, unit: movement.ingredient.unit }
+        : null,
+      finishedGoodId: finishedGoodVisible ? movement.finishedGoodId : null,
+      finishedGood: finishedGoodVisible && movement.finishedGood
+        ? { id: movement.finishedGood.id, name: movement.finishedGood.name, unit: movement.finishedGood.unit }
+        : null
+    };
   });
 }

@@ -143,16 +143,33 @@ export async function listDailyReports(actor: Actor, filter: unknown = {}) {
       : {})
   };
 
-  return prisma.dailyReport.findMany({
+  const reports = await prisma.dailyReport.findMany({
     where,
     orderBy: [{ reportDate: "desc" }, { submittedAt: "desc" }],
     take: data.limit ?? 50,
     include: {
       division: { select: { id: true, name: true } },
-      location: { select: { id: true, name: true } },
-      author: { select: { id: true, name: true } },
+      location: { select: { id: true, name: true, divisionId: true, division: { select: { orgId: true } } } },
+      author: { select: { id: true, name: true, orgId: true } },
       media: { where: mediaWhere }
     }
+  });
+  return reports.map((report) => {
+    const locationVisible = Boolean(
+      report.location &&
+        report.location.division.orgId === orgId &&
+        (ids === null || ids.includes(report.location.divisionId))
+    );
+    const authorVisible = report.author.orgId === orgId;
+    return {
+      ...report,
+      locationId: locationVisible ? report.locationId : null,
+      location: locationVisible && report.location
+        ? { id: report.location.id, name: report.location.name }
+        : null,
+      authorId: authorVisible ? report.authorId : null,
+      author: authorVisible ? { id: report.author.id, name: report.author.name } : null
+    };
   });
 }
 

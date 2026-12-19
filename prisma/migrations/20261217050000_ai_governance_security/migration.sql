@@ -945,6 +945,309 @@ BEGIN
   END IF;
 END $$;
 
+-- Organisation ownership is necessary but not sufficient. Division-owned
+-- relationships must also agree, and join tables must not bypass either
+-- boundary. Null division remains meaningful only where the domain models an
+-- organisation-wide resource (for example a division-less asset or a
+-- finished-good movement recorded before division allocation).
+DO $$
+DECLARE
+  conflict_ids text;
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM "FinishedGood" fg
+    JOIN "Product" p ON p."id" = fg."productId"
+    WHERE fg."orgId" <> p."orgId"
+       OR (fg."divisionId" IS NOT NULL AND p."divisionId" IS NOT NULL AND fg."divisionId" <> p."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT fg."id", ', ') INTO conflict_ids
+      FROM "FinishedGood" fg
+      JOIN "Product" p ON p."id" = fg."productId"
+      WHERE fg."orgId" <> p."orgId"
+         OR (fg."divisionId" IS NOT NULL AND p."divisionId" IS NOT NULL AND fg."divisionId" <> p."divisionId");
+    RAISE EXCEPTION 'FinishedGood rows reference a product in another division or organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "OrderItem" oi
+    JOIN "Order" o ON o."id" = oi."orderId"
+    JOIN "Division" od ON od."id" = o."divisionId"
+    LEFT JOIN "Product" p ON p."id" = oi."productId"
+    LEFT JOIN "FinishedGood" fg ON fg."productId" = p."id"
+    LEFT JOIN "Animal" a ON a."id" = oi."animalId"
+    LEFT JOIN "FishCohort" fc ON fc."id" = oi."cohortId"
+    LEFT JOIN "AquacultureCycle" ac ON ac."id" = fc."cycleId"
+    LEFT JOIN "AquacultureUnit" au ON au."id" = ac."unitId"
+    WHERE (p."orgId" IS NOT NULL AND p."orgId" <> od."orgId")
+       OR (p."divisionId" IS NOT NULL AND p."divisionId" <> o."divisionId")
+       OR (fg."orgId" IS NOT NULL AND fg."orgId" <> od."orgId")
+       OR (fg."divisionId" IS NOT NULL AND fg."divisionId" <> o."divisionId")
+       OR (a."divisionId" IS NOT NULL AND a."divisionId" <> o."divisionId")
+       OR (au."divisionId" IS NOT NULL AND au."divisionId" <> o."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT oi."id", ', ') INTO conflict_ids
+      FROM "OrderItem" oi
+      JOIN "Order" o ON o."id" = oi."orderId"
+      JOIN "Division" od ON od."id" = o."divisionId"
+      LEFT JOIN "Product" p ON p."id" = oi."productId"
+      LEFT JOIN "FinishedGood" fg ON fg."productId" = p."id"
+      LEFT JOIN "Animal" a ON a."id" = oi."animalId"
+      LEFT JOIN "FishCohort" fc ON fc."id" = oi."cohortId"
+      LEFT JOIN "AquacultureCycle" ac ON ac."id" = fc."cycleId"
+      LEFT JOIN "AquacultureUnit" au ON au."id" = ac."unitId"
+      WHERE (p."orgId" IS NOT NULL AND p."orgId" <> od."orgId")
+         OR (p."divisionId" IS NOT NULL AND p."divisionId" <> o."divisionId")
+         OR (fg."orgId" IS NOT NULL AND fg."orgId" <> od."orgId")
+         OR (fg."divisionId" IS NOT NULL AND fg."divisionId" <> o."divisionId")
+         OR (a."divisionId" IS NOT NULL AND a."divisionId" <> o."divisionId")
+         OR (au."divisionId" IS NOT NULL AND au."divisionId" <> o."divisionId");
+    RAISE EXCEPTION 'OrderItem rows reference an animal, product or cohort in another division or organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "StockMovement" sm
+    JOIN "FinishedGood" fg ON fg."id" = sm."finishedGoodId"
+    WHERE sm."orgId" <> fg."orgId"
+       OR (sm."divisionId" IS NOT NULL AND fg."divisionId" IS NOT NULL AND sm."divisionId" <> fg."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT sm."id", ', ') INTO conflict_ids
+      FROM "StockMovement" sm
+      JOIN "FinishedGood" fg ON fg."id" = sm."finishedGoodId"
+      WHERE sm."orgId" <> fg."orgId"
+         OR (sm."divisionId" IS NOT NULL AND fg."divisionId" IS NOT NULL AND sm."divisionId" <> fg."divisionId");
+    RAISE EXCEPTION 'StockMovement rows reference a finished-good in another division or organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "DailyReport" dr
+    JOIN "Division" d ON d."id" = dr."divisionId"
+    JOIN "Location" l ON l."id" = dr."locationId"
+    JOIN "Division" ld ON ld."id" = l."divisionId"
+    WHERE l."divisionId" <> dr."divisionId" OR ld."orgId" <> d."orgId"
+  ) THEN
+    SELECT string_agg(DISTINCT dr."id", ', ') INTO conflict_ids
+      FROM "DailyReport" dr
+      JOIN "Division" d ON d."id" = dr."divisionId"
+      JOIN "Location" l ON l."id" = dr."locationId"
+      JOIN "Division" ld ON ld."id" = l."divisionId"
+      WHERE l."divisionId" <> dr."divisionId" OR ld."orgId" <> d."orgId";
+    RAISE EXCEPTION 'DailyReport rows reference a location in another division or organisation: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "_DailyReportToMedia" j
+    JOIN "DailyReport" dr ON dr."id" = j."A"
+    JOIN "Division" d ON d."id" = dr."divisionId"
+    JOIN "Media" m ON m."id" = j."B"
+    WHERE m."orgId" IS NOT NULL
+      AND (m."orgId" <> d."orgId" OR (m."divisionId" IS NOT NULL AND m."divisionId" <> dr."divisionId"))
+  ) THEN
+    SELECT string_agg(DISTINCT dr."id", ', ') INTO conflict_ids
+      FROM "_DailyReportToMedia" j
+      JOIN "DailyReport" dr ON dr."id" = j."A"
+      JOIN "Division" d ON d."id" = dr."divisionId"
+      JOIN "Media" m ON m."id" = j."B"
+      WHERE m."orgId" IS NOT NULL
+        AND (m."orgId" <> d."orgId" OR (m."divisionId" IS NOT NULL AND m."divisionId" <> dr."divisionId"));
+    RAISE EXCEPTION 'DailyReport media joins cross organisations or divisions: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "_MediaToTransaction" j
+    JOIN "Media" m ON m."id" = j."A"
+    JOIN "Transaction" t ON t."id" = j."B"
+    WHERE m."orgId" IS NOT NULL AND t."orgId" IS NOT NULL
+      AND (m."orgId" <> t."orgId" OR (t."divisionId" IS NOT NULL AND m."divisionId" IS NOT NULL AND m."divisionId" <> t."divisionId"))
+  ) THEN
+    SELECT string_agg(DISTINCT t."id", ', ') INTO conflict_ids
+      FROM "_MediaToTransaction" j
+      JOIN "Media" m ON m."id" = j."A"
+      JOIN "Transaction" t ON t."id" = j."B"
+      WHERE m."orgId" IS NOT NULL AND t."orgId" IS NOT NULL
+        AND (m."orgId" <> t."orgId" OR (t."divisionId" IS NOT NULL AND m."divisionId" IS NOT NULL AND m."divisionId" <> t."divisionId"));
+    RAISE EXCEPTION 'Transaction media joins cross organisations or divisions: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "Asset" a
+    JOIN "Location" l ON l."id" = a."locationId"
+    WHERE a."divisionId" IS NOT NULL AND l."divisionId" <> a."divisionId"
+  ) THEN
+    SELECT string_agg(DISTINCT a."id", ', ') INTO conflict_ids
+      FROM "Asset" a
+      JOIN "Location" l ON l."id" = a."locationId"
+      WHERE a."divisionId" IS NOT NULL AND l."divisionId" <> a."divisionId";
+    RAISE EXCEPTION 'Asset rows reference a location in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "Animal" a
+    LEFT JOIN "Location" l ON l."id" = a."locationId"
+    LEFT JOIN "Animal" dam ON dam."id" = a."damId"
+    LEFT JOIN "Animal" sire ON sire."id" = a."sireId"
+    LEFT JOIN "Litter" litter ON litter."id" = a."litterId"
+    WHERE (l."id" IS NOT NULL AND l."divisionId" <> a."divisionId")
+       OR (dam."id" IS NOT NULL AND dam."divisionId" <> a."divisionId")
+       OR (sire."id" IS NOT NULL AND sire."divisionId" <> a."divisionId")
+       OR (litter."id" IS NOT NULL AND litter."divisionId" <> a."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT a."id", ', ') INTO conflict_ids
+      FROM "Animal" a
+      LEFT JOIN "Location" l ON l."id" = a."locationId"
+      LEFT JOIN "Animal" dam ON dam."id" = a."damId"
+      LEFT JOIN "Animal" sire ON sire."id" = a."sireId"
+      LEFT JOIN "Litter" litter ON litter."id" = a."litterId"
+      WHERE (l."id" IS NOT NULL AND l."divisionId" <> a."divisionId")
+         OR (dam."id" IS NOT NULL AND dam."divisionId" <> a."divisionId")
+         OR (sire."id" IS NOT NULL AND sire."divisionId" <> a."divisionId")
+         OR (litter."id" IS NOT NULL AND litter."divisionId" <> a."divisionId");
+    RAISE EXCEPTION 'Animal rows reference a location, dam, sire or litter in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "AnimalGroup" ag
+    JOIN "Location" l ON l."id" = ag."locationId"
+    WHERE l."divisionId" <> ag."divisionId"
+  ) THEN
+    SELECT string_agg(DISTINCT ag."id", ', ') INTO conflict_ids
+      FROM "AnimalGroup" ag
+      JOIN "Location" l ON l."id" = ag."locationId"
+      WHERE l."divisionId" <> ag."divisionId";
+    RAISE EXCEPTION 'AnimalGroup rows reference a location in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "AnimalMovement" am
+    JOIN "Animal" a ON a."id" = am."animalId"
+    LEFT JOIN "Location" fl ON fl."id" = am."fromLocationId"
+    LEFT JOIN "Location" tl ON tl."id" = am."toLocationId"
+    WHERE (fl."id" IS NOT NULL AND fl."divisionId" <> a."divisionId")
+       OR (tl."id" IS NOT NULL AND tl."divisionId" <> a."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT am."id", ', ') INTO conflict_ids
+      FROM "AnimalMovement" am
+      JOIN "Animal" a ON a."id" = am."animalId"
+      LEFT JOIN "Location" fl ON fl."id" = am."fromLocationId"
+      LEFT JOIN "Location" tl ON tl."id" = am."toLocationId"
+      WHERE (fl."id" IS NOT NULL AND fl."divisionId" <> a."divisionId")
+         OR (tl."id" IS NOT NULL AND tl."divisionId" <> a."divisionId");
+    RAISE EXCEPTION 'AnimalMovement rows reference a location in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "BreedingEvent" be
+    LEFT JOIN "Animal" dam ON dam."id" = be."damId"
+    LEFT JOIN "Animal" sire ON sire."id" = be."sireId"
+    WHERE (dam."id" IS NOT NULL AND dam."divisionId" <> be."divisionId")
+       OR (sire."id" IS NOT NULL AND sire."divisionId" <> be."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT be."id", ', ') INTO conflict_ids
+      FROM "BreedingEvent" be
+      LEFT JOIN "Animal" dam ON dam."id" = be."damId"
+      LEFT JOIN "Animal" sire ON sire."id" = be."sireId"
+      WHERE (dam."id" IS NOT NULL AND dam."divisionId" <> be."divisionId")
+         OR (sire."id" IS NOT NULL AND sire."divisionId" <> be."divisionId");
+    RAISE EXCEPTION 'BreedingEvent rows reference an animal in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "Litter" l
+    LEFT JOIN "Animal" dam ON dam."id" = l."damId"
+    LEFT JOIN "Animal" sire ON sire."id" = l."sireId"
+    LEFT JOIN "BreedingEvent" be ON be."id" = l."breedingEventId"
+    WHERE (dam."id" IS NOT NULL AND dam."divisionId" <> l."divisionId")
+       OR (sire."id" IS NOT NULL AND sire."divisionId" <> l."divisionId")
+       OR (be."id" IS NOT NULL AND be."divisionId" <> l."divisionId")
+  ) THEN
+    SELECT string_agg(DISTINCT l."id", ', ') INTO conflict_ids
+      FROM "Litter" l
+      LEFT JOIN "Animal" dam ON dam."id" = l."damId"
+      LEFT JOIN "Animal" sire ON sire."id" = l."sireId"
+      LEFT JOIN "BreedingEvent" be ON be."id" = l."breedingEventId"
+      WHERE (dam."id" IS NOT NULL AND dam."divisionId" <> l."divisionId")
+         OR (sire."id" IS NOT NULL AND sire."divisionId" <> l."divisionId")
+         OR (be."id" IS NOT NULL AND be."divisionId" <> l."divisionId");
+    RAISE EXCEPTION 'Litter rows reference an animal or breeding event in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "AquacultureUnit" u
+    JOIN "Location" l ON l."id" = u."locationId"
+    WHERE l."divisionId" <> u."divisionId"
+  ) THEN
+    SELECT string_agg(DISTINCT u."id", ', ') INTO conflict_ids
+      FROM "AquacultureUnit" u
+      JOIN "Location" l ON l."id" = u."locationId"
+      WHERE l."divisionId" <> u."divisionId";
+    RAISE EXCEPTION 'AquacultureUnit rows reference a location in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "AquacultureObservation" o
+    JOIN "AquacultureUnit" u ON u."id" = o."unitId"
+    LEFT JOIN "AquacultureCycle" c ON c."id" = o."cycleId"
+    LEFT JOIN "FishCohort" fc ON fc."id" = o."cohortId"
+    LEFT JOIN "AquacultureCycle" fcc ON fcc."id" = fc."cycleId"
+    LEFT JOIN "AquacultureUnit" fcu ON fcu."id" = fcc."unitId"
+    WHERE (c."id" IS NOT NULL AND c."unitId" <> u."id")
+       OR (fc."id" IS NOT NULL AND fcu."id" <> u."id")
+  ) THEN
+    SELECT string_agg(DISTINCT o."id", ', ') INTO conflict_ids
+      FROM "AquacultureObservation" o
+      JOIN "AquacultureUnit" u ON u."id" = o."unitId"
+      LEFT JOIN "AquacultureCycle" c ON c."id" = o."cycleId"
+      LEFT JOIN "FishCohort" fc ON fc."id" = o."cohortId"
+      LEFT JOIN "AquacultureCycle" fcc ON fcc."id" = fc."cycleId"
+      LEFT JOIN "AquacultureUnit" fcu ON fcu."id" = fcc."unitId"
+      WHERE (c."id" IS NOT NULL AND c."unitId" <> u."id")
+         OR (fc."id" IS NOT NULL AND fcu."id" <> u."id");
+    RAISE EXCEPTION 'AquacultureObservation rows reference a cycle or cohort in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "AquacultureIncident" i
+    JOIN "AquacultureUnit" u ON u."id" = i."unitId"
+    LEFT JOIN "AquacultureCycle" c ON c."id" = i."cycleId"
+    WHERE c."id" IS NOT NULL AND c."unitId" <> u."id"
+  ) THEN
+    SELECT string_agg(DISTINCT i."id", ', ') INTO conflict_ids
+      FROM "AquacultureIncident" i
+      JOIN "AquacultureUnit" u ON u."id" = i."unitId"
+      LEFT JOIN "AquacultureCycle" c ON c."id" = i."cycleId"
+      WHERE c."id" IS NOT NULL AND c."unitId" <> u."id";
+    RAISE EXCEPTION 'AquacultureIncident rows reference a cycle in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "Transaction" t
+    JOIN "Order" o ON o."id" = t."orderId"
+    WHERE t."divisionId" IS NOT NULL AND t."divisionId" <> o."divisionId"
+  ) THEN
+    SELECT string_agg(DISTINCT t."id", ', ') INTO conflict_ids
+      FROM "Transaction" t
+      JOIN "Order" o ON o."id" = t."orderId"
+      WHERE t."divisionId" IS NOT NULL AND t."divisionId" <> o."divisionId";
+    RAISE EXCEPTION 'Transaction rows reference an order in another division: %', COALESCE(conflict_ids, '(unknown)');
+  END IF;
+END $$;
+
+
 ALTER TABLE "Asset" ALTER COLUMN "orgId" SET NOT NULL;
 ALTER TABLE "FinishedGood" ALTER COLUMN "orgId" SET NOT NULL;
 ALTER TABLE "Media" ALTER COLUMN "orgId" SET NOT NULL;
@@ -954,6 +1257,7 @@ ALTER TABLE "Transaction" ALTER COLUMN "orgId" SET NOT NULL;
 
 CREATE INDEX "Asset_orgId_divisionId_idx" ON "Asset"("orgId", "divisionId");
 CREATE INDEX "FinishedGood_orgId_divisionId_idx" ON "FinishedGood"("orgId", "divisionId");
+DROP INDEX IF EXISTS "Media_divisionId_idx";
 CREATE INDEX "Media_orgId_divisionId_idx" ON "Media"("orgId", "divisionId");
 CREATE INDEX "Product_orgId_isActive_idx" ON "Product"("orgId", "isActive");
 CREATE INDEX "StockMovement_orgId_occurredAt_idx" ON "StockMovement"("orgId", "occurredAt");

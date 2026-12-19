@@ -10,6 +10,7 @@ import * as sales from "../../src/lib/services/sales";
 import type { Actor } from "../../src/lib/permissions";
 import { commitPendingOperation } from "../../src/lib/services/ai";
 import { previewHash } from "../../src/lib/ai/tokens";
+import { ENTITIES } from "../../src/lib/ai/entities";
 
 const FAILURE_FUNCTION = "rhema_test_fail_audit_fn";
 const FAILURE_TRIGGER = "rhema_test_fail_audit_trg";
@@ -313,4 +314,84 @@ test("audit failure rolls back an AI commit and leaves the confirmation usable",
   });
   assert.equal(replay.replayed, true);
   assert.equal(await prisma.animal.count({ where: { tag } }), 1, "a replay must not create a second animal");
+});
+
+test("P2-A: organisation-wide ingredient retrieval matches list visibility", async () => {
+  const org = await prisma.organisation.findFirstOrThrow();
+  const restricted = await prisma.user.create({
+    data: {
+      orgId: org.id,
+      name: "Restricted Division Manager",
+      email: "restricted-division@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "OPERATIONS_MANAGER",
+      divisionAccess: { create: { divisionId: divisionOne, level: "READ" } }
+    }
+  });
+  const actor: Actor = {
+    id: restricted.id,
+    name: restricted.name,
+    role: "OPERATIONS_MANAGER",
+    canAccessRecipes: false,
+    canAccessFinance: false,
+    orgId: org.id
+  };
+  const organisationWide = await prisma.ingredient.create({
+    data: { orgId: org.id, name: "Organisation-wide ingredient", unit: "kg" }
+  });
+  await prisma.stockMovement.create({
+    data: {
+      orgId: org.id,
+      kind: "INGREDIENT_IN",
+      ingredientId: organisationWide.id,
+      divisionId: null,
+      finishedGoodId: null,
+      quantity: 5,
+      unit: "kg",
+      recordedById: restricted.id
+    }
+  });
+  const foreign = await prisma.ingredient.create({
+    data: { orgId: org.id, name: "Foreign division ingredient", unit: "kg" }
+  });
+  await prisma.stockMovement.create({
+    data: {
+      orgId: org.id,
+      kind: "INGREDIENT_IN",
+      ingredientId: foreign.id,
+      divisionId: divisionTwo,
+      quantity: 5,
+      unit: "kg",
+      recordedById: restricted.id
+    }
+  });
+
+  const allowed = await ENTITIES.ingredient.get!(actor, organisationWide.id);
+  assert.equal((allowed as { id: string }).id, organisationWide.id);
+  await assert.rejects(() => ENTITIES.ingredient.get!(actor, foreign.id), /access to this ingredient/);
+});
+
+test("cross-division transaction order is rejected before mutation", async () => {
+  const order = await prisma.order.create({
+    data: {
+      orderNumber: "ATOMIC-CROSS-DIVISION-ORDER",
+      customerId,
+      divisionId: divisionOne,
+      createdById: manager.id
+    }
+  });
+  const description = "Cross-division order transaction";
+  await assert.rejects(
+    () =>
+      finance.createTransaction(admin, {
+        type: "INCOME",
+        amount: 100,
+        occurredAt: "2026-03-03",
+        description,
+        divisionId: divisionTwo,
+        orderId: order.id
+      }),
+    /order belongs to another division/
+  );
+  assert.equal(await prisma.transaction.count({ where: { description } }), 0);
 });

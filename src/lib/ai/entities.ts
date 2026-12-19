@@ -47,16 +47,34 @@ async function getDailyReport(actor: Actor, id: string) {
   const report = requireFound(
     await prisma.dailyReport.findFirst({
       where: { id, division: { orgId } },
-      include: { division: true, author: { select: { id: true, name: true } }, media: { where: { orgId } } }
+      include: {
+        division: true,
+        author: { select: { id: true, name: true, orgId: true } },
+        media: { where: { orgId } }
+      }
     }),
     "Report not found."
   );
   await scopedDivision(actor, report.divisionId);
-  if (!hasOrgWideAccess(actor)) {
-    const ids = new Set((await visibleDivisionIds(actor)) ?? []);
-    report.media = report.media.filter((item) => !item.divisionId || ids.has(item.divisionId));
+  const ids = await visibleDivisionIds(actor);
+  let locationVisible = true;
+  if (report.locationId) {
+    const location = await prisma.location.findFirst({
+      where: { id: report.locationId, division: { orgId } },
+      select: { divisionId: true }
+    });
+    locationVisible = Boolean(location && (ids === null || ids.includes(location.divisionId)));
   }
-  return report;
+  const authorVisible = report.author.orgId === orgId;
+  return {
+    ...report,
+    locationId: locationVisible ? report.locationId : null,
+    authorId: authorVisible ? report.authorId : null,
+    author: authorVisible ? { id: report.author.id, name: report.author.name } : null,
+    media: hasOrgWideAccess(actor)
+      ? report.media
+      : report.media.filter((item) => !item.divisionId || (ids ?? []).includes(item.divisionId))
+  };
 }
 
 async function getIngredient(actor: Actor, id: string) {
@@ -65,17 +83,31 @@ async function getIngredient(actor: Actor, id: string) {
     await prisma.ingredient.findFirst({ where: { id, orgId }, include: { supplier: true } }),
     "Ingredient not found."
   );
+  const supplierVisible = Boolean(ingredient.supplier && ingredient.supplier.orgId === orgId);
   if (actor.role !== "ADMIN" && actor.role !== "EXECUTIVE") {
+    const ids = await visibleDivisionIds(actor);
     const access = await prisma.stockMovement.findFirst({
-      where: { ingredientId: id, divisionId: { in: (await visibleDivisionIds(actor)) ?? [] } },
+      where: {
+        ingredientId: id,
+        orgId,
+        OR: [
+          { divisionId: { in: ids ?? [] } },
+          { divisionId: null, finishedGoodId: null },
+          { divisionId: null, finishedGood: { divisionId: { in: ids ?? [] } } }
+        ]
+      },
       select: { id: true }
     });
     if (!access) {
-      const movements = await prisma.stockMovement.count({ where: { ingredientId: id } });
+      const movements = await prisma.stockMovement.count({ where: { ingredientId: id, orgId } });
       if (movements > 0) throw new ApiError(403, "You do not have access to this ingredient.");
     }
   }
-  return ingredient;
+  return {
+    ...ingredient,
+    supplierId: supplierVisible ? ingredient.supplierId : null,
+    supplier: supplierVisible ? ingredient.supplier : null
+  };
 }
 
 async function getCustomer(actor: Actor, id: string) {
@@ -111,7 +143,18 @@ async function getAquaUnit(actor: Actor, id: string) {
     "Unit not found."
   );
   await scopedDivision(actor, unit.divisionId);
-  return unit;
+  const visibleLocations = await aquaculture.visibleLocationIds(actor, unit.locationId ? [unit.locationId] : []);
+  const cycles = await aquaculture.cycleUnitMap(
+    unit.incidents.map((incident) => incident.cycleId).filter((cycleId): cycleId is string => Boolean(cycleId))
+  );
+  return {
+    ...unit,
+    locationId: unit.locationId && visibleLocations.has(unit.locationId) ? unit.locationId : null,
+    incidents: unit.incidents.map((incident) => ({
+      ...incident,
+      cycleId: incident.cycleId && cycles.get(incident.cycleId) === unit.id ? incident.cycleId : null
+    }))
+  };
 }
 
 async function getAquaCycle(actor: Actor, id: string) {
@@ -120,7 +163,14 @@ async function getAquaCycle(actor: Actor, id: string) {
     "Cycle not found."
   );
   await scopedDivision(actor, cycle.unit.divisionId);
-  return cycle;
+  const visibleLocations = await aquaculture.visibleLocationIds(actor, cycle.unit.locationId ? [cycle.unit.locationId] : []);
+  return {
+    ...cycle,
+    unit: {
+      ...cycle.unit,
+      locationId: cycle.unit.locationId && visibleLocations.has(cycle.unit.locationId) ? cycle.unit.locationId : null
+    }
+  };
 }
 
 async function getAquaIncident(actor: Actor, id: string) {
@@ -129,7 +179,17 @@ async function getAquaIncident(actor: Actor, id: string) {
     "Incident not found."
   );
   await scopedDivision(actor, incident.unit.divisionId);
-  return incident;
+  const visibleLocations = await aquaculture.visibleLocationIds(actor, incident.unit.locationId ? [incident.unit.locationId] : []);
+  const cycleVisible = Boolean(incident.cycle && incident.cycle.unitId === incident.unitId);
+  return {
+    ...incident,
+    cycleId: cycleVisible ? incident.cycleId : null,
+    cycle: cycleVisible ? incident.cycle : null,
+    unit: {
+      ...incident.unit,
+      locationId: incident.unit.locationId && visibleLocations.has(incident.unit.locationId) ? incident.unit.locationId : null
+    }
+  };
 }
 
 async function getObservation(actor: Actor, id: string) {
@@ -138,7 +198,20 @@ async function getObservation(actor: Actor, id: string) {
     "Observation not found."
   );
   await scopedDivision(actor, observation.unit.divisionId);
-  return observation;
+  const visibleLocations = await aquaculture.visibleLocationIds(actor, observation.unit.locationId ? [observation.unit.locationId] : []);
+  const cycles = await aquaculture.cycleUnitMap(observation.cycleId ? [observation.cycleId] : []);
+  const cohorts = await aquaculture.cohortUnitMap(observation.cohortId ? [observation.cohortId] : []);
+  const cycleVisible = Boolean(observation.cycleId && cycles.get(observation.cycleId) === observation.unitId);
+  const cohortVisible = Boolean(observation.cohortId && cohorts.get(observation.cohortId) === observation.unitId);
+  return {
+    ...observation,
+    cycleId: cycleVisible ? observation.cycleId : null,
+    cohortId: cohortVisible ? observation.cohortId : null,
+    unit: {
+      ...observation.unit,
+      locationId: observation.unit.locationId && visibleLocations.has(observation.unit.locationId) ? observation.unit.locationId : null
+    }
+  };
 }
 
 async function getAsset(actor: Actor, id: string) {
@@ -187,15 +260,21 @@ async function getFinishedGood(actor: Actor, id: string) {
 }
 
 async function getFinanceTransaction(actor: Actor, id: string) {
+  const orgId = await actorOrgId(actor);
   const transaction = requireFound(
     await prisma.transaction.findFirst({
-      where: { id, orgId: await actorOrgId(actor) },
-      include: { division: true, category: true, account: true, recordedBy: { select: { id: true, name: true } } }
+      where: { id, orgId },
+      include: { division: true, category: true, account: true, recordedBy: { select: { id: true, name: true, orgId: true } } }
     }),
     "Transaction not found."
   );
   await scopedDivision(actor, transaction.divisionId);
-  return transaction;
+  const recorderVisible = transaction.recordedBy.orgId === orgId;
+  return {
+    ...transaction,
+    recordedById: recorderVisible ? transaction.recordedById : null,
+    recordedBy: recorderVisible ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name } : null
+  };
 }
 
 async function getRecipe(actor: Actor, id: string) {
@@ -228,18 +307,40 @@ async function listObservations(actor: Actor, filter: Record<string, unknown>) {
   if (unitId) {
     const unit = requireFound(await prisma.aquacultureUnit.findUnique({ where: { id: unitId } }), "Unit not found.");
     await scopedDivision(actor, unit.divisionId);
-    return prisma.aquacultureObservation.findMany({
+    const observations = await prisma.aquacultureObservation.findMany({
       where: { unitId },
       orderBy: { observedAt: "desc" },
       take: 200
     });
+    const cycles = await aquaculture.cycleUnitMap(
+      observations.map((observation) => observation.cycleId).filter((cycleId): cycleId is string => Boolean(cycleId))
+    );
+    const cohorts = await aquaculture.cohortUnitMap(
+      observations.map((observation) => observation.cohortId).filter((cohortId): cohortId is string => Boolean(cohortId))
+    );
+    return observations.map((observation) => ({
+      ...observation,
+      cycleId: observation.cycleId && cycles.get(observation.cycleId) === observation.unitId ? observation.cycleId : null,
+      cohortId: observation.cohortId && cohorts.get(observation.cohortId) === observation.unitId ? observation.cohortId : null
+    }));
   }
   const ids = await visibleDivisionIds(actor);
-  return prisma.aquacultureObservation.findMany({
+  const observations = await prisma.aquacultureObservation.findMany({
     where: ids === null ? {} : { unit: { divisionId: { in: ids } } },
     orderBy: { observedAt: "desc" },
     take: 200
   });
+  const cycles = await aquaculture.cycleUnitMap(
+    observations.map((observation) => observation.cycleId).filter((cycleId): cycleId is string => Boolean(cycleId))
+  );
+  const cohorts = await aquaculture.cohortUnitMap(
+    observations.map((observation) => observation.cohortId).filter((cohortId): cohortId is string => Boolean(cohortId))
+  );
+  return observations.map((observation) => ({
+    ...observation,
+    cycleId: observation.cycleId && cycles.get(observation.cycleId) === observation.unitId ? observation.cycleId : null,
+    cohortId: observation.cohortId && cohorts.get(observation.cohortId) === observation.unitId ? observation.cohortId : null
+  }));
 }
 
 async function listAudit(actor: Actor, filter: Record<string, unknown>) {

@@ -250,7 +250,7 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
     hasOrgWideAccess(actor)
       ? {}
       : { OR: [{ locationId: null }, { location: { divisionId: { in: ids ?? [] } } }] };
-  return prisma.asset.findMany({
+  const assets = await prisma.asset.findMany({
     where: {
       ...scope,
       ...locationScope,
@@ -260,5 +260,15 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
     },
     orderBy: { createdAt: "desc" },
     include: { division: { select: { id: true, name: true } }, location: true, agreements: true }
+  });
+  return assets.map((asset) => {
+    const locationVisible = Boolean(
+      asset.location && (ids === null || ids.includes(asset.location.divisionId))
+    );
+    return {
+      ...asset,
+      locationId: locationVisible ? asset.locationId : null,
+      location: locationVisible ? asset.location : null
+    };
   });
 }
