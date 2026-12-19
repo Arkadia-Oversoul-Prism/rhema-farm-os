@@ -4,7 +4,7 @@ import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
 import { withTransaction } from "../transaction";
-import { assertDivisionAccess } from "../access";
+import { assertDivisionAccess, userCanAccessDivision } from "../access";
 import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { entity } from "../ai/entities";
@@ -243,10 +243,19 @@ async function buildServiceValues(
   let assignedToId: string | undefined;
   if (values.assignedToEmail) {
     const user = await prisma.user.findFirst({
-      where: { orgId: lookups.orgId, email: String(values.assignedToEmail).trim().toLowerCase() }
+      where: {
+        orgId: lookups.orgId,
+        email: String(values.assignedToEmail).trim().toLowerCase(),
+        isActive: true
+      },
+      select: { id: true }
     });
     if (!user) {
       errors.push(`Account "${values.assignedToEmail}" was not found.`);
+      return null;
+    }
+    if (!division || !(await userCanAccessDivision(user.id, division.id, "WRITE"))) {
+      errors.push(`Account "${values.assignedToEmail}" does not have write access to ${division?.code ?? "this division"}.`);
       return null;
     }
     assignedToId = user.id;

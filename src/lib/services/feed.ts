@@ -31,10 +31,20 @@ async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhe
   const ids = await visibleDivisionIds(actor);
   return {
     orgId,
-    OR: [
-      { divisionId: { in: ids ?? [] } },
-      { divisionId: null, finishedGoodId: null },
-      { divisionId: null, finishedGood: { divisionId: { in: ids ?? [] } } }
+    AND: [
+      {
+        OR: [
+          { finishedGoodId: null },
+          { finishedGood: { divisionId: { not: null } } }
+        ]
+      },
+      {
+        OR: [
+          { divisionId: { in: ids ?? [] } },
+          { divisionId: null, finishedGoodId: null },
+          { divisionId: null, finishedGood: { divisionId: { in: ids ?? [] } } }
+        ]
+      }
     ]
   };
 }
@@ -543,7 +553,9 @@ export async function listStockMovements(actor: Actor, filter: { ingredientId?: 
     const finishedGoodVisible = Boolean(
       movement.finishedGood &&
         movement.finishedGood.orgId === orgId &&
-        (!movement.finishedGood.divisionId || visible === null || visible.has(movement.finishedGood.divisionId))
+        (movement.finishedGood.divisionId === null
+          ? hasOrgWideAccess(actor)
+          : visible === null || visible.has(movement.finishedGood.divisionId))
     );
     return {
       ...movement,

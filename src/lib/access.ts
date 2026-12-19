@@ -37,6 +37,26 @@ export async function assertDivisionAccess(
   }
 }
 
+/** Checks another user's active account and division grant without changing the current actor. */
+export async function userCanAccessDivision(
+  userId: string,
+  divisionId: string,
+  level: DivisionLevel = "READ"
+): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, isActive: true, orgId: true }
+  });
+  if (!user || !user.isActive) return false;
+  const division = await prisma.division.findUnique({ where: { id: divisionId }, select: { orgId: true } });
+  if (!division || division.orgId !== user.orgId) return false;
+  if (user.role === "ADMIN" || user.role === "EXECUTIVE") return true;
+  const access = await prisma.divisionAccess.findUnique({
+    where: { userId_divisionId: { userId: user.id, divisionId } }
+  });
+  return Boolean(access && RANK[access.level] >= RANK[level]);
+}
+
 /** Returns null when the actor may see every division in a single-organisation fixture. */
 export async function visibleDivisionIds(actor: Actor): Promise<string[] | null> {
   if (hasOrgWideAccess(actor)) {

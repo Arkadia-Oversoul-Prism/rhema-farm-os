@@ -322,6 +322,48 @@ export async function getAnimal(actor: Actor, animalId: string) {
       toLocationId: movement.toLocationId && visibleLocations.has(movement.toLocationId) ? movement.toLocationId : null
     }));
   }
+
+  const orderProductIds = [
+    ...new Set(found.orderItems.map((item) => item.productId).filter((id): id is string => Boolean(id)))
+  ];
+  const visibleOrderProducts = new Set<string>();
+  if (orderProductIds.length > 0) {
+    const orgId = await actorOrgId(actor);
+    const products = await prisma.product.findMany({
+      where: { id: { in: orderProductIds }, orgId },
+      select: { id: true, divisionId: true }
+    });
+    for (const product of products) {
+      if (ids === null || !product.divisionId || ids.includes(product.divisionId)) {
+        visibleOrderProducts.add(product.id);
+      }
+    }
+  }
+
+  const orderCohortIds = [
+    ...new Set(found.orderItems.map((item) => item.cohortId).filter((id): id is string => Boolean(id)))
+  ];
+  const visibleOrderCohorts = new Set<string>();
+  if (orderCohortIds.length > 0) {
+    const cohorts = await prisma.fishCohort.findMany({
+      where: {
+        id: { in: orderCohortIds },
+        cycle: { unit: { division: { orgId: await actorOrgId(actor) } } }
+      },
+      select: { id: true, cycle: { select: { unit: { select: { divisionId: true } } } } }
+    });
+    for (const cohort of cohorts) {
+      if (ids === null || ids.includes(cohort.cycle.unit.divisionId)) {
+        visibleOrderCohorts.add(cohort.id);
+      }
+    }
+  }
+
+  found.orderItems = found.orderItems.map((item) => ({
+    ...item,
+    productId: item.productId && visibleOrderProducts.has(item.productId) ? item.productId : null,
+    cohortId: item.cohortId && visibleOrderCohorts.has(item.cohortId) ? item.cohortId : null
+  }));
   return found;
 }
 

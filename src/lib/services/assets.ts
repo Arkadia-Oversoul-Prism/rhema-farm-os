@@ -241,19 +241,16 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
   const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
+  const locationScope = { OR: [{ locationId: null }, { location: { divisionId: { in: ids ?? [] } } }] };
   const scope = data.divisionId
-    ? { orgId, divisionId: data.divisionId }
+    ? { divisionId: data.divisionId }
     : hasOrgWideAccess(actor)
-      ? { orgId }
-      : { orgId, divisionId: { in: ids ?? [] } };
-  const locationScope =
-    hasOrgWideAccess(actor)
       ? {}
-      : { OR: [{ locationId: null }, { location: { divisionId: { in: ids ?? [] } } }] };
+      : { AND: [{ OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] }, locationScope] };
   const assets = await prisma.asset.findMany({
     where: {
+      orgId,
       ...scope,
-      ...locationScope,
       ...(data.ownerType ? { ownerType: data.ownerType } : {}),
       ...(data.verificationStatus ? { verificationStatus: data.verificationStatus } : {}),
       ...(data.search ? { name: { contains: data.search, mode: "insensitive" } } : {})

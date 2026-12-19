@@ -1,6 +1,6 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
-import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { actorOrgId, assertDivisionAccess, hasOrgWideAccess, userCanAccessDivision, visibleDivisionIds } from "../access";
 import type { Actor, Capability } from "../permissions";
 import * as animals from "../services/animals";
 import * as aquaculture from "../services/aquaculture";
@@ -39,6 +39,9 @@ async function scopedDivision(actor: Actor, divisionId: string | null | undefine
 async function getTask(actor: Actor, id: string) {
   const task = requireFound(await prisma.task.findUnique({ where: { id }, include: { division: true } }), "Task not found.");
   await scopedDivision(actor, task.divisionId);
+  if (task.assignedToId && !(await userCanAccessDivision(task.assignedToId, task.divisionId, "WRITE"))) {
+    return { ...task, assignedToId: null };
+  }
   return task;
 }
 
@@ -251,12 +254,24 @@ async function getFinishedGood(actor: Actor, id: string) {
   const good = requireFound(
     await prisma.finishedGood.findFirst({
       where: { id, orgId },
-      include: { movements: { where: movementWhere } }
+      include: {
+        movements: { where: movementWhere },
+        product: { select: { orgId: true, divisionId: true } }
+      }
     }),
     "Finished good not found."
   );
+  if (good.divisionId === null && !hasOrgWideAccess(actor)) {
+    throw new ApiError(404, "Finished good not found.");
+  }
   await scopedDivision(actor, good.divisionId);
-  return good;
+  const productVisible = Boolean(
+    good.product &&
+      good.product.orgId === orgId &&
+      (!good.product.divisionId || ids === null || ids.includes(good.product.divisionId))
+  );
+  const { product, ...base } = good;
+  return { ...base, productId: productVisible ? good.productId : null };
 }
 
 async function getFinanceTransaction(actor: Actor, id: string) {
@@ -264,16 +279,35 @@ async function getFinanceTransaction(actor: Actor, id: string) {
   const transaction = requireFound(
     await prisma.transaction.findFirst({
       where: { id, orgId },
-      include: { division: true, category: true, account: true, recordedBy: { select: { id: true, name: true, orgId: true } } }
+      include: {
+        division: true,
+        category: true,
+        account: true,
+        recordedBy: { select: { id: true, name: true, orgId: true } },
+        customer: { select: { orgId: true } },
+        supplier: { select: { orgId: true } },
+        order: { select: { divisionId: true, division: { select: { orgId: true } } } },
+        reverses: { select: { orgId: true, divisionId: true } }
+      }
     }),
     "Transaction not found."
   );
+  if (transaction.divisionId === null && !hasOrgWideAccess(actor)) {
+    throw new ApiError(404, "Transaction not found.");
+  }
   await scopedDivision(actor, transaction.divisionId);
-  const recorderVisible = transaction.recordedBy.orgId === orgId;
+  const ids = await visibleDivisionIds(actor);
+  const links = finance.transactionLinkVisibility(actor, orgId, ids, transaction);
+  const recorderVisible = Boolean(transaction.recordedBy && transaction.recordedBy.orgId === orgId);
+  const { customer, supplier, order, reverses, ...base } = transaction;
   return {
-    ...transaction,
+    ...base,
+    customerId: links.customerVisible ? transaction.customerId : null,
+    supplierId: links.supplierVisible ? transaction.supplierId : null,
+    orderId: links.orderVisible ? transaction.orderId : null,
+    reversesTransactionId: links.reversalVisible ? transaction.reversesTransactionId : null,
     recordedById: recorderVisible ? transaction.recordedById : null,
-    recordedBy: recorderVisible ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name } : null
+    recordedBy: recorderVisible && transaction.recordedBy ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name } : null
   };
 }
 

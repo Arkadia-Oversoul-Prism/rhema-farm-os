@@ -2,7 +2,14 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import {
+  actorOrgId,
+  assertDivisionAccess,
+  divisionScope,
+  hasOrgWideAccess,
+  userCanAccessDivision,
+  visibleDivisionIds
+} from "../access";
 import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { requireFound, startOfDay, endOfDay } from "./common";
 import { parseDate } from "../http";
@@ -214,7 +221,16 @@ export async function createTask(actor: Actor, input: unknown) {
   const orgId = await actorOrgId(actor);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
   if (data.assignedToId) {
-    requireFound(await prisma.user.findFirst({ where: { id: data.assignedToId, orgId } }), "Assignee not found.");
+    const assignee = requireFound(
+      await prisma.user.findFirst({
+        where: { id: data.assignedToId, orgId, isActive: true },
+        select: { id: true }
+      }),
+      "Assignee not found."
+    );
+    if (!(await userCanAccessDivision(assignee.id, data.divisionId, "WRITE"))) {
+      throw new ApiError(400, "The assignee does not have write access to this division.");
+    }
   }
   return withAudit(
     (tx) =>
@@ -242,7 +258,7 @@ export async function createTask(actor: Actor, input: unknown) {
 export async function listTasks(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
-  return prisma.task.findMany({
+  const tasks = await prisma.task.findMany({
     where: {
       ...(divisionId ? { divisionId } : divisionScope(ids)),
       status: { in: ["OPEN", "IN_PROGRESS"] }
@@ -251,6 +267,13 @@ export async function listTasks(actor: Actor, divisionId?: string) {
     include: { division: { select: { id: true, name: true } } },
     take: 100
   });
+  return Promise.all(
+    tasks.map(async (task) => {
+      if (!task.assignedToId) return task;
+      const visible = await userCanAccessDivision(task.assignedToId, task.divisionId, "WRITE");
+      return visible ? task : { ...task, assignedToId: null };
+    })
+  );
 }
 
 export async function completeTask(actor: Actor, taskId: string) {

@@ -1157,6 +1157,429 @@ test("organisation isolation: two organisations cannot cross-read or cross-write
   );
   assert.ok(!daddyFinance.some((row) => row.id === otherTransaction.id), "Daddy must not read another organisation's finance");
 });
+test("read boundaries: single-record and collection reads agree on relationship visibility", async () => {
+  const suffix = Date.now().toString();
+  const aqua = await db.division.findFirstOrThrow({ where: { orgId, code: "AQUA" } });
+  const aquaLocation = await db.location.create({
+    data: { divisionId: aqua.id, name: `Aqua Store ${suffix}` }
+  });
+
+  const boundary = await admin.json("POST", "/api/users", {
+    name: "Read Boundary Manager",
+    email: `read-boundary-${suffix}@test.local`,
+    password: "read-boundary-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id],
+    canAccessFinance: true
+  });
+  assert.equal(boundary.status, 201, JSON.stringify(boundary.data));
+  const boundaryUser = await db.user.findUniqueOrThrow({ where: { email: `read-boundary-${suffix}@test.local` } });
+  const boundaryGrant = await admin.json("POST", "/api/admin/ai-authorizations", {
+    userId: boundaryUser.id,
+    scopes: [READ, WRITE]
+  });
+  assert.equal(boundaryGrant.status, 201, JSON.stringify(boundaryGrant.data));
+  const boundaryCookie = createCookieClient(BASE);
+  await boundaryCookie.signIn(`read-boundary-${suffix}@test.local`, "read-boundary-password-123");
+  const boundaryToken = await authorize(boundaryCookie, clients.other.client_id);
+
+  const aquaOperator = await admin.json("POST", "/api/users", {
+    name: "Aqua Operator",
+    email: `aqua-operator-${suffix}@test.local`,
+    password: "aqua-operator-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [aqua.id]
+  });
+  assert.equal(aquaOperator.status, 201, JSON.stringify(aquaOperator.data));
+
+  const otherOrg = await db.organisation.create({ data: { name: `Read Boundary Other ${suffix}` } });
+  const otherDivision = await db.division.create({
+    data: { orgId: otherOrg.id, name: "Other Read Division", code: `ORD${suffix}` }
+  });
+  const otherUser = await db.user.create({
+    data: {
+      orgId: otherOrg.id,
+      name: "Other Read User",
+      email: `other-read-${suffix}@test.local`,
+      passwordHash: "not-used-in-tests",
+      role: "ADMIN"
+    }
+  });
+
+  const productA = await db.product.create({
+    data: { orgId, divisionId: rab.id, name: `Visible Product ${suffix}`, price: 10 }
+  });
+  const productB = await db.product.create({
+    data: { orgId, divisionId: aqua.id, name: `Foreign Product ${suffix}`, price: 10 }
+  });
+  const otherProduct = await db.product.create({
+    data: { orgId: otherOrg.id, name: `Other Org Product ${suffix}`, price: 10 }
+  });
+
+  const goodValid = await db.finishedGood.create({
+    data: { orgId, divisionId: rab.id, name: `Visible Good ${suffix}`, unit: "kg", productId: productA.id }
+  });
+  const goodForeign = await db.finishedGood.create({
+    data: { orgId, divisionId: rab.id, name: `Foreign Product Good ${suffix}`, unit: "kg", productId: productB.id }
+  });
+  const goodCrossOrg = await db.finishedGood.create({
+    data: { orgId, divisionId: rab.id, name: `Cross Org Good ${suffix}`, unit: "kg", productId: otherProduct.id }
+  });
+  const goodNull = await db.finishedGood.create({
+    data: { orgId, divisionId: null, name: `Null Division Good ${suffix}`, unit: "kg" }
+  });
+  const nullGoodMovement = await db.stockMovement.create({
+    data: {
+      orgId,
+      kind: "FINISHED_IN",
+      finishedGoodId: goodNull.id,
+      divisionId: rab.id,
+      quantity: 1,
+      unit: "kg",
+      recordedById: prestigeId
+    }
+  });
+
+  const assetNull = await db.asset.create({
+    data: { orgId, divisionId: null, name: `Shared Asset ${suffix}`, category: "EQUIPMENT", createdById: prestigeId }
+  });
+  const assetForeignLocation = await db.asset.create({
+    data: {
+      orgId,
+      divisionId: null,
+      locationId: aquaLocation.id,
+      name: `Foreign Location Asset ${suffix}`,
+      category: "EQUIPMENT",
+      createdById: prestigeId
+    }
+  });
+  const assetOther = await db.asset.create({
+    data: { orgId: otherOrg.id, divisionId: otherDivision.id, name: `Other Org Asset ${suffix}`, category: "EQUIPMENT", createdById: otherUser.id }
+  });
+
+  const customerOrg = await db.customer.create({ data: { orgId, name: `Visible Customer ${suffix}` } });
+  const supplierOrg = await db.supplier.create({ data: { orgId, name: `Visible Supplier ${suffix}` } });
+  const customerOther = await db.customer.create({ data: { orgId: otherOrg.id, name: `Other Customer ${suffix}` } });
+  const supplierOther = await db.supplier.create({ data: { orgId: otherOrg.id, name: `Other Supplier ${suffix}` } });
+
+  const orderA = await db.order.create({
+    data: { orderNumber: `RBA-${suffix}`, customerId: customerOrg.id, divisionId: rab.id, createdById: prestigeId }
+  });
+  const orderB = await db.order.create({
+    data: { orderNumber: `RBB-${suffix}`, customerId: customerOrg.id, divisionId: aqua.id, createdById: prestigeId }
+  });
+
+  const unitA = await db.aquacultureUnit.create({
+    data: { divisionId: rab.id, name: `Unit A ${suffix}`, type: "POND" }
+  });
+  const unitB = await db.aquacultureUnit.create({
+    data: { divisionId: aqua.id, name: `Unit B ${suffix}`, type: "POND" }
+  });
+  const cycleA = await db.aquacultureCycle.create({
+    data: { unitId: unitA.id, name: `Cycle A ${suffix}`, startedAt: new Date() }
+  });
+  const cycleB = await db.aquacultureCycle.create({
+    data: { unitId: unitB.id, name: `Cycle B ${suffix}`, startedAt: new Date() }
+  });
+  const cohortA = await db.fishCohort.create({
+    data: { cycleId: cycleA.id, label: `Cohort A ${suffix}`, quantity: 10, currentQuantity: 10 }
+  });
+  const cohortB = await db.fishCohort.create({
+    data: { cycleId: cycleB.id, label: `Cohort B ${suffix}`, quantity: 10, currentQuantity: 10 }
+  });
+
+  const animalA = await db.animal.create({
+    data: { divisionId: rab.id, species: "DOG", tag: `READ-ANIMAL-${suffix}`, status: "AVAILABLE" }
+  });
+  await db.orderItem.create({
+    data: {
+      orderId: orderA.id,
+      animalId: animalA.id,
+      productId: productB.id,
+      cohortId: cohortB.id,
+      description: "Foreign product and cohort",
+      quantity: 1,
+      unitPrice: 1,
+      lineTotal: 1
+    }
+  });
+  await db.orderItem.create({
+    data: {
+      orderId: orderA.id,
+      animalId: animalA.id,
+      productId: productA.id,
+      cohortId: cohortA.id,
+      description: "Visible product and cohort",
+      quantity: 1,
+      unitPrice: 1,
+      lineTotal: 1
+    }
+  });
+
+  const account = await db.financialAccount.create({ data: { name: `Read Account ${suffix}`, kind: "BUSINESS" } });
+  const txValid = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "INCOME",
+      amount: 10,
+      occurredAt: new Date(),
+      description: "Valid relationships",
+      customerId: customerOrg.id,
+      supplierId: supplierOrg.id,
+      orderId: orderA.id,
+      recordedById: prestigeId
+    }
+  });
+  const txForeign = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "EXPENSE",
+      amount: 10,
+      occurredAt: new Date(),
+      description: "Foreign relationships",
+      customerId: customerOther.id,
+      supplierId: supplierOther.id,
+      orderId: orderB.id,
+      recordedById: prestigeId
+    }
+  });
+  const txNull = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: null,
+      type: "EXPENSE",
+      amount: 10,
+      occurredAt: new Date(),
+      description: "Organisation-wide transaction",
+      orderId: orderA.id,
+      recordedById: prestigeId
+    }
+  });
+  const originalA = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "INCOME",
+      amount: 5,
+      occurredAt: new Date(),
+      description: "Original A",
+      recordedById: prestigeId
+    }
+  });
+  const originalB = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: aqua.id,
+      type: "INCOME",
+      amount: 5,
+      occurredAt: new Date(),
+      description: "Original B",
+      recordedById: prestigeId
+    }
+  });
+  const reversalValid = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "EXPENSE",
+      amount: 5,
+      occurredAt: new Date(),
+      description: "Valid reversal",
+      reversesTransactionId: originalA.id,
+      recordedById: prestigeId
+    }
+  });
+  const reversalForeign = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "EXPENSE",
+      amount: 5,
+      occurredAt: new Date(),
+      description: "Foreign reversal",
+      reversesTransactionId: originalB.id,
+      recordedById: prestigeId
+    }
+  });
+
+  const aquaUserId = (await db.user.findUniqueOrThrow({ where: { email: `aqua-operator-${suffix}@test.local` } })).id;
+  const taskForeign = await db.task.create({
+    data: {
+      divisionId: rab.id,
+      title: `Foreign assignee ${suffix}`,
+      assignedToId: aquaUserId,
+      createdById: prestigeId
+    }
+  });
+  const taskValid = await db.task.create({
+    data: {
+      divisionId: rab.id,
+      title: `Valid assignee ${suffix}`,
+      assignedToId: boundaryUser.id,
+      createdById: prestigeId
+    }
+  });
+
+  const goods = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_list_records", { entity: "finished_good" })
+  );
+  const goodForeignRow = goods.find((row) => row.id === goodForeign.id);
+  const goodCrossOrgRow = goods.find((row) => row.id === goodCrossOrg.id);
+  const goodValidRow = goods.find((row) => row.id === goodValid.id);
+  assert.equal(goodForeignRow.productId, null, "list must hide a foreign product identifier");
+  assert.equal(goodCrossOrgRow.productId, null, "list must hide a cross-organisation product identifier");
+  assert.equal(goodValidRow.productId, productA.id, "list must keep a visible product identifier");
+  assert.ok(!goods.some((row) => row.id === goodNull.id), "null-division finished goods stay restricted");
+
+  assert.equal(
+    expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finished_good", id: goodForeign.id })).productId,
+    null,
+    "get must hide a foreign product identifier"
+  );
+  assert.equal(
+    expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finished_good", id: goodCrossOrg.id })).productId,
+    null,
+    "get must hide a cross-organisation product identifier"
+  );
+  assert.equal(
+    expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finished_good", id: goodValid.id })).productId,
+    productA.id,
+    "get must keep a visible product identifier"
+  );
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finished_good", id: goodNull.id }),
+    /not found/i
+  );
+  const adminGoods = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_list_records", { entity: "finished_good" })
+  );
+  assert.ok(adminGoods.some((row) => row.id === goodNull.id), "org-wide actors can see null-division finished goods");
+  expectToolOk(await call(tokens.prestigeClaude.accessToken, "rhema_get_record", { entity: "finished_good", id: goodNull.id }));
+  const movements = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_list_records", { entity: "stock_movement" })
+  );
+  assert.ok(!movements.some((row) => row.id === nullGoodMovement.id), "null-division finished-good movements stay restricted");
+  const adminMovements = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_list_records", { entity: "stock_movement" })
+  );
+  assert.ok(adminMovements.some((row) => row.id === nullGoodMovement.id), "org-wide actors can see null-division finished-good movements");
+
+  const transactions = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_list_records", { entity: "finance_transaction" })
+  );
+  const validTxRow = transactions.find((row) => row.id === txValid.id);
+  const foreignTxRow = transactions.find((row) => row.id === txForeign.id);
+  const validReversalRow = transactions.find((row) => row.id === reversalValid.id);
+  const foreignReversalRow = transactions.find((row) => row.id === reversalForeign.id);
+  assert.equal(validTxRow.customerId, customerOrg.id);
+  assert.equal(validTxRow.supplierId, supplierOrg.id);
+  assert.equal(validTxRow.orderId, orderA.id);
+  assert.equal(foreignTxRow.customerId, null, "list must hide a cross-organisation customer");
+  assert.equal(foreignTxRow.supplierId, null, "list must hide a cross-organisation supplier");
+  assert.equal(foreignTxRow.orderId, null, "list must hide a foreign-division order");
+  assert.equal(validReversalRow.reversesTransactionId, originalA.id);
+  assert.equal(foreignReversalRow.reversesTransactionId, null, "list must hide a foreign-division reversal");
+  assert.ok(!transactions.some((row) => row.id === txNull.id), "null-division transactions stay restricted");
+
+  const validTx = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finance_transaction", id: txValid.id })
+  );
+  const foreignTx = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finance_transaction", id: txForeign.id })
+  );
+  assert.equal(validTx.customerId, customerOrg.id);
+  assert.equal(validTx.supplierId, supplierOrg.id);
+  assert.equal(validTx.orderId, orderA.id);
+  assert.equal(foreignTx.customerId, null);
+  assert.equal(foreignTx.supplierId, null);
+  assert.equal(foreignTx.orderId, null);
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "finance_transaction", id: txNull.id }),
+    /not found/i
+  );
+  const adminTransactions = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_list_records", { entity: "finance_transaction" })
+  );
+  assert.ok(adminTransactions.some((row) => row.id === txNull.id), "org-wide actors can see null-division transactions");
+  expectToolOk(await call(tokens.prestigeClaude.accessToken, "rhema_get_record", { entity: "finance_transaction", id: txNull.id }));
+
+  const animal = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "animal", id: animalA.id })
+  );
+  const foreignItem = animal.orderItems.find((item) => item.description === "Foreign product and cohort");
+  const visibleItem = animal.orderItems.find((item) => item.description === "Visible product and cohort");
+  assert.equal(foreignItem.productId, null, "animal get must hide a foreign product identifier");
+  assert.equal(foreignItem.cohortId, null, "animal get must hide a foreign cohort identifier");
+  assert.equal(visibleItem.productId, productA.id);
+  assert.equal(visibleItem.cohortId, cohortA.id);
+
+  const assets = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_list_records", { entity: "asset" })
+  );
+  assert.ok(assets.some((row) => row.id === assetNull.id), "organisation-wide assets are visible to division users");
+  assert.ok(!assets.some((row) => row.id === assetForeignLocation.id), "foreign-location assets stay hidden");
+  assert.ok(!assets.some((row) => row.id === assetOther.id), "cross-organisation assets stay hidden");
+  expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetNull.id }));
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetForeignLocation.id }),
+    /not found|forbidden/i
+  );
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetOther.id }),
+    /not found/i
+  );
+
+  const tasks = expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_list_records", { entity: "task" })
+  );
+  assert.equal(tasks.find((row) => row.id === taskForeign.id).assignedToId, null, "list hides an ineligible assignee");
+  assert.equal(tasks.find((row) => row.id === taskValid.id).assignedToId, boundaryUser.id, "list keeps an eligible assignee");
+  assert.equal(
+    expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "task", id: taskForeign.id })).assignedToId,
+    null,
+    "get hides an ineligible assignee"
+  );
+  assert.equal(
+    expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "task", id: taskValid.id })).assignedToId,
+    boundaryUser.id,
+    "get keeps an eligible assignee"
+  );
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_create_record", {
+      entity: "task",
+      values: { divisionId: rab.id, title: "Invalid assignee", assignedToId: aquaUserId }
+    }),
+    /write access/i
+  );
+  expectToolOk(
+    await call(boundaryToken.accessToken, "rhema_create_record", {
+      entity: "task",
+      values: { divisionId: rab.id, title: "Valid assignee", assignedToId: boundaryUser.id }
+    })
+  );
+
+  const nullTransaction = await boundaryCookie.json("POST", "/api/finance/transactions", {
+    type: "EXPENSE",
+    amount: 1,
+    occurredAt: "2026-01-01",
+    description: "Division-scoped null transaction attempt"
+  });
+  assert.equal(nullTransaction.status, 403, JSON.stringify(nullTransaction.data));
+  const nullReversal = await boundaryCookie.json("POST", `/api/finance/transactions/${txNull.id}/reverse`, {
+    reason: "Division-scoped reversal attempt"
+  });
+  assert.equal(nullReversal.status, 404, JSON.stringify(nullReversal.data));
+});
+
 
 test("downgrading ai:data:write revokes write-scoped tokens and blocks refresh", async () => {
   const operator = await admin.json("POST", "/api/users", {

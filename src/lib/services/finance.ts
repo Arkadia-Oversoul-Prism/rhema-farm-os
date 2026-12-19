@@ -9,6 +9,39 @@ import { parseDate } from "../http";
 
 const methodEnum = z.enum(["CASH", "TRANSFER", "POS", "CHEQUE", "OTHER"]);
 
+type TransactionLinks = {
+  customer: { orgId: string } | null;
+  supplier: { orgId: string } | null;
+  order: { divisionId: string; division: { orgId: string } } | null;
+  reverses: { orgId: string; divisionId: string | null } | null;
+};
+
+export function transactionLinkVisibility(
+  actor: Actor,
+  orgId: string,
+  visibleDivisionIds: string[] | null,
+  links: TransactionLinks
+) {
+  const divisionVisible = (divisionId: string | null) => {
+    if (divisionId === null) return hasOrgWideAccess(actor);
+    return visibleDivisionIds === null || visibleDivisionIds.includes(divisionId);
+  };
+  return {
+    customerVisible: Boolean(links.customer && links.customer.orgId === orgId),
+    supplierVisible: Boolean(links.supplier && links.supplier.orgId === orgId),
+    orderVisible: Boolean(
+      links.order &&
+        links.order.division.orgId === orgId &&
+        (visibleDivisionIds === null || visibleDivisionIds.includes(links.order.divisionId))
+    ),
+    reversalVisible: Boolean(
+      links.reverses &&
+        links.reverses.orgId === orgId &&
+        divisionVisible(links.reverses.divisionId)
+    )
+  };
+}
+
 export async function listCategories(actor: Actor) {
   if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
   return prisma.financialCategory.findMany({ where: { isActive: true }, orderBy: { name: "asc" } });
@@ -66,6 +99,8 @@ export async function createTransaction(actor: Actor, input: unknown) {
   }
   if (data.divisionId) {
     await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  } else if (!hasOrgWideAccess(actor)) {
+    throw new ApiError(403, "Organisation-wide transactions require organisation-wide finance access.");
   }
 
   if (data.categoryId) {
@@ -182,15 +217,25 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
       category: true,
       account: true,
       recordedBy: { select: { id: true, name: true, orgId: true } },
+      customer: { select: { orgId: true } },
+      supplier: { select: { orgId: true } },
+      order: { select: { divisionId: true, division: { select: { orgId: true } } } },
+      reverses: { select: { orgId: true, divisionId: true } },
       evidence: { where: evidenceWhere }
     }
   });
   return transactions.map((transaction) => {
-    const recorderVisible = transaction.recordedBy.orgId === orgId;
+    const recorderVisible = Boolean(transaction.recordedBy && transaction.recordedBy.orgId === orgId);
+    const links = transactionLinkVisibility(actor, orgId, ids, transaction);
+    const { customer, supplier, order, reverses, ...base } = transaction;
     return {
-      ...transaction,
+      ...base,
+      customerId: links.customerVisible ? transaction.customerId : null,
+      supplierId: links.supplierVisible ? transaction.supplierId : null,
+      orderId: links.orderVisible ? transaction.orderId : null,
+      reversesTransactionId: links.reversalVisible ? transaction.reversesTransactionId : null,
       recordedById: recorderVisible ? transaction.recordedById : null,
-      recordedBy: recorderVisible
+      recordedBy: recorderVisible && transaction.recordedBy
         ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name }
         : null
     };
@@ -213,6 +258,9 @@ export async function reviewTransaction(actor: Actor, transactionId: string, inp
   }
   const orgId = await actorOrgId(actor);
   const transaction = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
+  if (transaction.divisionId === null && !hasOrgWideAccess(actor)) {
+    throw new ApiError(404, "Transaction not found.");
+  }
   if (transaction.divisionId) await assertDivisionAccess(actor, transaction.divisionId, "WRITE");
   return withAudit(
     (tx) => tx.transaction.update({ where: { id: transaction.id }, data: { reviewStatus: data.reviewStatus } }),
@@ -237,6 +285,9 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
   const data = reversalInput.parse(input);
   const orgId = await actorOrgId(actor);
   const original = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
+  if (original.divisionId === null && !hasOrgWideAccess(actor)) {
+    throw new ApiError(404, "Transaction not found.");
+  }
   if (original.reversesTransactionId) throw new ApiError(409, "A reversal cannot itself be reversed.");
   if (original.divisionId) {
     await assertDivisionAccess(actor, original.divisionId, "WRITE");

@@ -1,7 +1,14 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { hasCapability, type Actor } from "../permissions";
-import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import {
+  actorOrgId,
+  assertDivisionAccess,
+  divisionScope,
+  hasOrgWideAccess,
+  userCanAccessDivision,
+  visibleDivisionIds
+} from "../access";
 import { sumByKind, toNumber } from "./common";
 
 function daysAgo(days: number): Date {
@@ -73,6 +80,14 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
         include: { customer: { select: { name: true } } }
       })
     ]);
+
+  const visibleTasks = await Promise.all(
+    tasks.map(async (task) => {
+      if (!task.assignedToId) return task;
+      const visible = await userCanAccessDivision(task.assignedToId, task.divisionId, "WRITE");
+      return visible ? task : { ...task, assignedToId: null };
+    })
+  );
 
   const outstandingOrders = recentOrders
     .map((order) => ({
@@ -196,7 +211,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       recent: reports,
       unreviewed: unreviewedReports
     },
-    tasks,
+    tasks: visibleTasks,
     assets: {
       pendingVerification: pendingAssets,
       churchOwned: churchAssets

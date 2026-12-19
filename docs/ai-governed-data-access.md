@@ -175,12 +175,58 @@ The public connection page is served at `/docs/ai-connections`.
 - Workbooks pass a ZIP preflight before ExcelJS inflates them: ZIP64, encrypted entries, path traversal, excessive entry counts, per-entry expansion and total expansion are rejected. Worksheet row and column limits are enforced during parsing.
 - Organisation scoping covers shared master data, audit reads and operational/sales records: `Supplier`, `Ingredient`, `Recipe`, `Customer`, `AuditEvent`, `Asset`, `Product`, `FinishedGood`, `StockMovement` and `Transaction` are filtered by the actor's organisation. Cross-organisation reads return not found or forbidden.
 - New records with a null division are still owned by the authenticated actor's organisation; a client cannot choose the owning organisation. Cross-organisation foreign keys (for example a product linked to another organisation's finished stock) are rejected.
+- Single-record reads apply the same relationship sanitisation as collection reads. A visible finished good no longer exposes a product from an invisible division, and finance transactions do not expose invisible customer, supplier, order or reversal identifiers.
+
+## Null-division read policy
+
+Null division is not one universal visibility rule. The domain meaning and existing write paths determine the read policy:
+
+| Resource | Meaning of null division | Read/write policy |
+|---|---|---|
+| `Asset` | Organisation-wide shared asset. `createAsset` permits an asset with no division and no location; the existing workflow uses these for shared/church assets. | Visible to any organisation member with `ops:read` when its location is null or in a visible division. A location in another division still hides it. `getAsset`, `listAssets`, `updateAsset` and AI retrieval agree. |
+| `FinishedGood` | Unassigned or legacy stock. `completeBatch` always creates a division-bound finished good; a null-division finished good is not treated as a shared stock pool. | Visible only to an actor with organisation-wide access. Division-scoped list, get, update and AI retrieval treat it as not found. Historical rows are retained unchanged, not reassigned. |
+| `Transaction` | Organisation-wide finance. `createTransaction` now permits a null division only for an actor with organisation-wide finance access. | Organisation-wide actors may list, get, review and reverse it. Division-scoped finance users do not see it in lists and receive not-found on direct get, review or reversal. Historical rows are retained unchanged, not reassigned. |
+
+A null-division asset with a foreign-division location is still hidden. A null-division finished good or transaction is never widened to a division-scoped actor merely because its `orgId` matches.
+
+## Task-assignee policy
+
+A task is actionable work in a division. Completion already requires `WRITE` division access (`completeTask` calls `assertDivisionAccess(..., "WRITE")`). Therefore an assignee must be an active member of the same organisation **and** hold `WRITE` access to the task's division, or have an organisation-wide role.
+
+- `createTask` rejects an assignee without that access.
+- Imported tasks apply the same check during preparation.
+- `listTasks` and `getTask` hide `assignedToId` when the stored assignee is inactive, in another organisation or lacks write access to the task's division.
+- No task update endpoint exists in this repository; if one is added, it must use the same policy.
+
+## Database writer trust boundary
+
+The repository uses Prisma from the Next.js server and a small set of operator scripts. The AI gateway never receives a database credential; it calls the same application services as the web UI. The current repository does not contain database triggers, and `DATABASE_URL` is used by the application, migrations and operator scripts.
+
+This implementation uses **trusted-writer architecture (option B)**, not database triggers:
+
+- Runtime web and MCP traffic must use a dedicated application role with `CONNECT`, schema `USAGE`, and `SELECT`/`INSERT`/`UPDATE`/`DELETE` on application tables and sequences. It must not have `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, role administration or table ownership.
+- Migrations and ownership reconciliation must use a separate migration/operator role with DDL rights. That credential must not be present in the application runtime environment.
+- Backup and restore must use a separate backup role with only the privileges required for `pg_dump`/`pg_restore`; it must not be the application role.
+- `scripts/reconcile-legacy-ownership.ts` and `scripts/cleanup-imports.ts` must run only with the operator credential and the existing target guard. They must not be exposed to the AI gateway or to ordinary application requests.
+- Neon role and network configuration must be verified separately with read-only evidence before production. This repository does not claim that production roles are already separated.
+
+Verification checklist before production:
+
+1. `SELECT current_user` in the application runtime returns the application role, not the owner or migration role.
+2. The application role cannot `CREATE`, `ALTER`, `DROP`, `TRUNCATE` or grant roles.
+3. The application role can perform the required CRUD operations but cannot change table ownership.
+4. The migration role can apply migrations and is absent from runtime secrets.
+5. Backup/restore uses its own credential and does not modify application data.
+6. The AI gateway has no `DATABASE_URL` or database secret in its environment beyond the application runtime credential.
+7. Direct database writers are prohibited by policy and monitored; the application service layer remains the only supported runtime writer.
+
+**Residual risk:** without triggers, a service bug or an authorised direct writer can still create a relationship that violates the application checks. The trusted-writer architecture reduces that risk to credential and code control; it does not make malformed rows impossible at the database layer. This residual risk must be accepted explicitly or replaced with tested triggers in a later change.
 
 ## Environment variables
 
 See `.env.example`. Relevant values:
 
-- `DATABASE_URL` — PostgreSQL connection string.
+- `DATABASE_URL` — PostgreSQL connection string for the runtime application role. Production must use a dedicated CRUD-only role; migration, reconciliation and backup/restore credentials must be separate and must not be present in the runtime environment.
 - `AUTH_SECRET` — NextAuth session secret; also the fallback token secret.
 - `AUTH_URL` — public application origin.
 - `AI_TOKEN_SECRET` — dedicated AI token signing key, at least 32 characters. Recommended in production.
@@ -201,7 +247,26 @@ No secret values are committed.
 
 ## Deployment and migration
 
-The migrations are `prisma/migrations/20261217014018_ai_governance`, `prisma/migrations/20261217050000_ai_governance_security` and `prisma/migrations/20261217060000_org_ownership`. The security migration adds the access-token record table and organisation ownership for shared master data. The org-ownership migration adds `orgId` to assets, products, finished goods, stock movements and transactions, deriving each row from an unambiguous division or creator. Both migrations run inside one transaction; a failure leaves no partial columns, tables or ownership changes.
+The migrations are, in order:
+
+1. `prisma/migrations/20261212000000_init`
+2. `prisma/migrations/20261212010000_stock_movement_division`
+3. `prisma/migrations/20261217014018_ai_governance`
+4. `prisma/migrations/20261217050000_ai_governance_security`
+
+`20261217014018_ai_governance` adds the AI authorization, OAuth, pending-operation and import tables. `20261217050000_ai_governance_security` adds access-token records, organisation ownership for shared master data, and the CR05 relationship checks and `orgId` columns for assets, products, finished goods, stock movements and transactions. Each migration runs in its own transaction; a failure leaves no partial columns, tables or ownership changes from that migration. There is no `20261217060000_org_ownership` migration.
+
+Production runbook (not executed by this repository):
+
+1. Take and verify a backup with the separate backup credential.
+2. Confirm the target with `assertSafeDatabaseTarget` and the deployment target guard. Do not bypass the guard for production.
+3. On a disposable copy or staging database, run `npx prisma migrate status` and `npx prisma migrate diff` and confirm the expected migration set.
+4. If the database has more than one organisation, complete the reconciliation dry-run and review its report before applying any mapping.
+5. Apply the four migrations in the order above with the migration credential, not the application runtime credential.
+6. Verify post-migration row counts, audit writes, `/api/health`, the expected application role, and that no account role or password changed.
+7. Remove the temporary reconciliation table only after a successful migration and a reviewed report.
+8. Grant `ai:data:write` only through the explicit admin flow after separate production approval. Daddy must never receive it.
+9. Do not run production imports, production data modification or production deployment as part of a review or test run.
 
 ## Legacy ownership reconciliation
 
@@ -269,9 +334,9 @@ Executed in the implementation workspace against a disposable PostgreSQL databas
 | --- | --- |
 | `npx tsc --noEmit` | Pass |
 | `npm run test:unit` | 17 passed, 0 failed |
-| `npm run test:migration` | 16 passed, 0 failed (10 migration cases plus 6 mapping-command cases) |
-| `npm run test:atomic` | 7 passed, 0 failed |
-| `npm run test:e2e` | 32 passed, 0 failed (21 AI governance + 11 existing workflow/regression) |
+| `npm run test:migration` | 31 passed, 0 failed |
+| `npm run test:atomic` | 9 passed, 0 failed |
+| `npm run test:e2e` | 43 passed, 0 failed (22 AI governance/read-boundary + 21 existing workflow/regression) |
 | `npm run test:backup` | 14 passed, 0 failed |
 | `npm run build` | Pass |
 
@@ -286,6 +351,7 @@ The AI end-to-end suite proves:
 - A read-only consent request stays read-only for Prestige and Praise; re-consent invalidates tokens issued under the old scope.
 - Cross-organisation reads and writes are denied for animals, suppliers, ingredients, customers, recipes, audit events, products, assets, finance transactions, finished goods and stock movements. A null-division create is still persisted under the authenticated actor's organisation.
 - Division boundaries are enforced when a location or finished stock is referenced. Praise cannot create an asset at an inaccessible location, create a product linked to inaccessible finished stock, move an accessible asset to an inaccessible location, list another division's asset or product, or read it by id. The finished-goods summary is scoped to visible divisions.
+- Single-record reads agree with collection reads: finished-good product identifiers, finance customer/supplier/order/reversal identifiers, animal order-item product/cohort identifiers and task assignees are hidden when their division or organisation is not visible. Null-division assets, finished goods and transactions follow the documented per-resource policy, and task assignees require write access to the task division.
 - Removing `ai:data:write` narrows the active connection and revokes its access and refresh tokens, so a previously issued write token cannot be refreshed.
 - Oversized multipart imports return 413 before any batch is created.
 - Praise cannot read recipes or finance, cannot create finance records, cannot create divisions and cannot write outside his divisions.
@@ -303,7 +369,7 @@ Created:
 - `src/app/api/mcp/route.ts`, `src/app/api/oauth/*`, `src/app/api/admin/ai-authorizations/*`, `src/app/api/admin/ai-connections/[grantId]/route.ts`, `src/app/api/ai/*`, `src/app/well-known/[...path]/route.ts`.
 - `src/app/oauth/authorize/page.tsx`, `src/app/ai/pending/[id]/page.tsx`, `src/app/admin/ai/page.tsx`, `src/app/docs/ai-connections/page.tsx`.
 - `src/app/actions/ai.ts`.
-- `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`, `prisma/migrations/20261217060000_org_ownership/`.
+- `prisma/migrations/20261217014018_ai_governance/`, `prisma/migrations/20261217050000_ai_governance_security/`.
 - `tests/unit/ai-governance.test.ts`, `tests/unit/workbook-limits.test.ts`, `tests/migration/org-migration.test.mjs`, `tests/migration/mapping-command.test.mjs`, `tests/e2e/ai-governance.test.mjs`.
 - `scripts/reconcile-legacy-ownership.ts`, `scripts/cleanup-imports.ts`.
 
@@ -313,10 +379,10 @@ Changed:
 - `src/lib/audit.ts` — transaction-aware audit context and fallback.
 - `src/lib/transaction.ts` — shared transaction/ambient context.
 - `src/lib/permissions.ts`, `src/lib/session.ts`, `src/lib/access.ts` — `orgId` on the actor and organisation-aware division checks.
-- `src/lib/services/animals.ts`, `common.ts`, `summary.ts`, `assets.ts`, `feed.ts`, `finance.ts`, `sales.ts` — organisation scoping for operational, feed, finance and sales records.
-- `src/lib/ai/entities.ts` — organisation-scoped single-record reads and division-scoped product, asset, batch and finished-good reads.
+- `src/lib/services/animals.ts`, `common.ts`, `summary.ts`, `assets.ts`, `feed.ts`, `finance.ts`, `reports.ts`, `sales.ts` — organisation scoping for operational, feed, finance and sales records, task assignee policy and null-division read policy.
+- `src/lib/ai/entities.ts` — organisation-scoped single-record reads, division-scoped product, asset, batch and finished-good reads, and sanitised finance/animal/task relationships.
 - `src/lib/services/assets.ts`, `sales.ts`, `summary.ts` — division-scoped asset locations, products, finished stock, orders and finished-goods summaries.
-- `src/lib/services/imports.ts` — validates a workbook before staging, marks failed inspections and supports abandoned-batch cleanup.
+- `src/lib/services/imports.ts` — validates a workbook before staging, validates task assignees, marks failed inspections and supports abandoned-batch cleanup.
 - `next.config.ts` — route-handler multipart body cap in addition to the existing `.well-known` rewrite.
 - `src/app/actions.ts`, `src/app/login/page.tsx` — safe post-login return to the consent page.
 - `src/app/admin/page.tsx` — link to AI access.
