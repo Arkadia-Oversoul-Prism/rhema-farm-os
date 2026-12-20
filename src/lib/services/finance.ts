@@ -55,6 +55,11 @@ export function sanitizeTransaction<T extends TransactionWithVisibilityLinks>(
   };
 }
 
+function assertFinanceWrite(actor: Actor) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
+  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+}
+
 export function transactionLinkVisibility(
   actor: Actor,
   orgId: string,
@@ -92,7 +97,7 @@ export const categoryInput = z.object({
 });
 
 export async function createCategory(actor: Actor, input: unknown) {
-  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  assertFinanceWrite(actor);
   const data = categoryInput.parse(input);
   return withAudit(
     (tx) => tx.financialCategory.create({ data }),
@@ -128,7 +133,7 @@ export const transactionInput = z.object({
 });
 
 export async function createTransaction(actor: Actor, input: unknown) {
-  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  assertFinanceWrite(actor);
   const data = transactionInput.parse(input);
   const orgId = await actorOrgId(actor);
   assertPositive(data.amount, "Amount");
@@ -325,7 +330,7 @@ export const reversalInput = z.object({
 });
 
 export async function reverseTransaction(actor: Actor, transactionId: string, input: unknown) {
-  if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
+  assertFinanceWrite(actor);
   const data = reversalInput.parse(input);
   const orgId = await actorOrgId(actor);
   const original = requireFound(

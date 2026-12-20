@@ -124,8 +124,14 @@ export default async function AdminPage({
                 </div>
               </div>
               <div style={{ textAlign: "right" }}>
-                {user.canAccessRecipes ? <span className="badge warn">recipes</span> : null}{" "}
-                {user.canAccessFinance ? <span className="badge warn">finance</span> : null}
+                {user.role === "EXECUTIVE" ? (
+                  <span className="badge">read-only</span>
+                ) : (
+                  <>
+                    {user.canAccessRecipes ? <span className="badge warn">recipes</span> : null}{" "}
+                    {user.canAccessFinance ? <span className="badge warn">finance</span> : null}
+                  </>
+                )}
               </div>
             </li>
           ))}
@@ -167,12 +173,15 @@ export default async function AdminPage({
             </select>
             <div className="row" style={{ marginTop: 10 }}>
               <label style={{ margin: 0 }}>
-                <input type="checkbox" name="canAccessRecipes" style={{ width: "auto", marginRight: 6 }} /> Recipe access
+                <input type="checkbox" name="canAccessRecipes" style={{ width: "auto", marginRight: 6 }} /> Recipe access (non-executive roles)
               </label>
               <label style={{ margin: 0 }}>
-                <input type="checkbox" name="canAccessFinance" style={{ width: "auto", marginRight: 6 }} /> Finance access
+                <input type="checkbox" name="canAccessFinance" style={{ width: "auto", marginRight: 6 }} /> Finance access (non-executive roles)
               </label>
             </div>
+            <p className="muted" style={{ marginTop: 8 }}>
+              The Executive role is read-only. Finance and recipe access cannot be granted to an Executive account.
+            </p>
             <button className="btn" type="submit" style={{ marginTop: 12 }}>
               Create account
             </button>

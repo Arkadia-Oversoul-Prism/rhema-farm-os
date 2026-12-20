@@ -115,6 +115,10 @@ export async function createUser(actor: Actor, input: unknown) {
     throw new ApiError(403, "Only the business administrator can create accounts.");
   }
   const data = userInput.parse(input);
+  const readOnlyRole = data.role === "EXECUTIVE";
+  if (readOnlyRole && (data.canAccessFinance || data.canAccessRecipes)) {
+    throw new ApiError(400, "The EXECUTIVE role is read-only and cannot receive finance or recipe access.");
+  }
   const orgId = await actorOrgId(actor);
   const email = data.email.toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
@@ -135,8 +139,8 @@ export async function createUser(actor: Actor, input: unknown) {
           email,
           passwordHash: await hash(data.password),
           role: data.role,
-          canAccessRecipes: data.canAccessRecipes ?? false,
-          canAccessFinance: data.canAccessFinance ?? false,
+          canAccessRecipes: readOnlyRole ? false : data.canAccessRecipes ?? false,
+          canAccessFinance: readOnlyRole ? false : data.canAccessFinance ?? false,
           divisionAccess: {
             create: divisionIds.map((divisionId) => ({ divisionId, level: "WRITE" }))
           }

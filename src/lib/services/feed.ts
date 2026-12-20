@@ -3,7 +3,7 @@ import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
 import { actorOrgId, assertDivisionAccess, divisionScope, hasOrgWideAccess, visibleDivisionIds } from "../access";
-import { hasCapability, type Actor } from "../permissions";
+import { hasCapability, isReadOnly, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, sumByKind, withSerializable } from "./common";
 import { parseDate } from "../http";
 import type { Prisma } from "@prisma/client";
@@ -239,6 +239,7 @@ export const recipeInput = z.object({
 });
 
 export async function createRecipe(actor: Actor, input: unknown) {
+  if (isReadOnly(actor)) throw new ApiError(403, "The EXECUTIVE role is read-only.");
   if (!hasCapability(actor, "recipe:write")) throw new ApiError(403, "Recipe access is restricted.");
   const data = recipeInput.parse(input);
   const orgId = await actorOrgId(actor);

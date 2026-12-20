@@ -60,6 +60,9 @@ export const ROLE_LABELS: Record<Role, string> = {
 };
 
 export function hasCapability(actor: Actor, capability: Capability): boolean {
+  if (isReadOnly(actor) && (capability === "finance:write" || capability === "recipe:write")) {
+    return false;
+  }
   switch (capability) {
     case "recipe:read":
       return actor.role === "ADMIN" || actor.canAccessRecipes;

@@ -24,6 +24,15 @@ test("executive is read-only but sees finance and management reports", () => {
   assert.equal(isReadOnly(executive), true);
 });
 
+test("executive account flags cannot grant finance or recipe writes", () => {
+  const executive = actor("EXECUTIVE", { canAccessRecipes: true, canAccessFinance: true });
+  assert.equal(hasCapability(executive, "finance:read"), true);
+  assert.equal(hasCapability(executive, "recipe:read"), true);
+  assert.equal(hasCapability(executive, "finance:write"), false);
+  assert.equal(hasCapability(executive, "recipe:write"), false);
+  assert.equal(isReadOnly(executive), true);
+});
+
 test("operations manager runs daily work but cannot read recipes or finance", () => {
   const manager = actor("OPERATIONS_MANAGER");
   assert.equal(hasCapability(manager, "ops:write"), true);
