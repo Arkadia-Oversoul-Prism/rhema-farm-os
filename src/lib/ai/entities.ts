@@ -283,11 +283,7 @@ async function getFinanceTransaction(actor: Actor, id: string) {
         division: true,
         category: true,
         account: true,
-        recordedBy: { select: { id: true, name: true, orgId: true } },
-        customer: { select: { orgId: true } },
-        supplier: { select: { orgId: true } },
-        order: { select: { divisionId: true, division: { select: { orgId: true } } } },
-        reverses: { select: { orgId: true, divisionId: true } }
+        ...finance.transactionVisibilityInclude
       }
     }),
     "Transaction not found."
@@ -296,19 +292,7 @@ async function getFinanceTransaction(actor: Actor, id: string) {
     throw new ApiError(404, "Transaction not found.");
   }
   await scopedDivision(actor, transaction.divisionId);
-  const ids = await visibleDivisionIds(actor);
-  const links = finance.transactionLinkVisibility(actor, orgId, ids, transaction);
-  const recorderVisible = Boolean(transaction.recordedBy && transaction.recordedBy.orgId === orgId);
-  const { customer, supplier, order, reverses, ...base } = transaction;
-  return {
-    ...base,
-    customerId: links.customerVisible ? transaction.customerId : null,
-    supplierId: links.supplierVisible ? transaction.supplierId : null,
-    orderId: links.orderVisible ? transaction.orderId : null,
-    reversesTransactionId: links.reversalVisible ? transaction.reversesTransactionId : null,
-    recordedById: recorderVisible ? transaction.recordedById : null,
-    recordedBy: recorderVisible && transaction.recordedBy ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name } : null
-  };
+  return finance.sanitizeTransaction(actor, orgId, await visibleDivisionIds(actor), transaction);
 }
 
 async function getRecipe(actor: Actor, id: string) {

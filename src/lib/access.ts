@@ -50,7 +50,8 @@ export async function userCanAccessDivision(
   if (!user || !user.isActive) return false;
   const division = await prisma.division.findUnique({ where: { id: divisionId }, select: { orgId: true } });
   if (!division || division.orgId !== user.orgId) return false;
-  if (user.role === "ADMIN" || user.role === "EXECUTIVE") return true;
+  if (user.role === "EXECUTIVE") return level === "READ";
+  if (user.role === "ADMIN") return true;
   const access = await prisma.divisionAccess.findUnique({
     where: { userId_divisionId: { userId: user.id, divisionId } }
   });

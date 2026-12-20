@@ -1163,6 +1163,8 @@ test("read boundaries: single-record and collection reads agree on relationship 
   const aquaLocation = await db.location.create({
     data: { divisionId: aqua.id, name: `Aqua Store ${suffix}` }
   });
+  const rabLocation = await db.location.findFirst({ where: { divisionId: rab.id } }) ??
+    await db.location.create({ data: { divisionId: rab.id, name: `Rabbit Store ${suffix}` } });
 
   const boundary = await admin.json("POST", "/api/users", {
     name: "Read Boundary Manager",
@@ -1255,6 +1257,36 @@ test("read boundaries: single-record and collection reads agree on relationship 
   });
   const assetOther = await db.asset.create({
     data: { orgId: otherOrg.id, divisionId: otherDivision.id, name: `Other Org Asset ${suffix}`, category: "EQUIPMENT", createdById: otherUser.id }
+  });
+  const assetDivisionVisibleLocation = await db.asset.create({
+    data: {
+      orgId,
+      divisionId: rab.id,
+      locationId: rabLocation.id,
+      name: `Division Asset Visible Location ${suffix}`,
+      category: "EQUIPMENT",
+      createdById: prestigeId
+    }
+  });
+  const assetDivisionForeignLocation = await db.asset.create({
+    data: {
+      orgId,
+      divisionId: rab.id,
+      locationId: aquaLocation.id,
+      name: `Division Asset Foreign Location ${suffix}`,
+      category: "EQUIPMENT",
+      createdById: prestigeId
+    }
+  });
+  const assetNullVisibleLocation = await db.asset.create({
+    data: {
+      orgId,
+      divisionId: null,
+      locationId: rabLocation.id,
+      name: `Null Division Asset Visible Location ${suffix}`,
+      category: "EQUIPMENT",
+      createdById: prestigeId
+    }
   });
 
   const customerOrg = await db.customer.create({ data: { orgId, name: `Visible Customer ${suffix}` } });
@@ -1525,18 +1557,46 @@ test("read boundaries: single-record and collection reads agree on relationship 
   const assets = expectToolOk(
     await call(boundaryToken.accessToken, "rhema_list_records", { entity: "asset" })
   );
-  assert.ok(assets.some((row) => row.id === assetNull.id), "organisation-wide assets are visible to division users");
+  assert.ok(assets.some((row) => row.id === assetNull.id), "null-division null-location assets are visible");
+  assert.ok(assets.some((row) => row.id === assetNullVisibleLocation.id), "null-division assets with a permitted location are visible");
+  assert.ok(assets.some((row) => row.id === assetDivisionVisibleLocation.id), "own-division assets with a permitted location are visible");
   assert.ok(!assets.some((row) => row.id === assetForeignLocation.id), "foreign-location assets stay hidden");
+  assert.ok(!assets.some((row) => row.id === assetDivisionForeignLocation.id), "own-division assets with a foreign location stay hidden");
   assert.ok(!assets.some((row) => row.id === assetOther.id), "cross-organisation assets stay hidden");
+
+  const apiAssets = await boundaryCookie.json("GET", "/api/assets");
+  assert.equal(apiAssets.status, 200);
+  assert.ok(apiAssets.data.some((row) => row.id === assetDivisionVisibleLocation.id));
+  assert.ok(!apiAssets.data.some((row) => row.id === assetDivisionForeignLocation.id));
+  const filteredAssets = await boundaryCookie.json("GET", `/api/assets?divisionId=${rab.id}`);
+  assert.equal(filteredAssets.status, 200);
+  assert.ok(filteredAssets.data.some((row) => row.id === assetDivisionVisibleLocation.id));
+  assert.ok(!filteredAssets.data.some((row) => row.id === assetDivisionForeignLocation.id), "the filtered path must hide a foreign location");
+  assert.ok(!filteredAssets.data.some((row) => row.id === assetNullVisibleLocation.id), "a division filter must not return null-division assets");
+
   expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetNull.id }));
+  expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetNullVisibleLocation.id }));
+  expectToolOk(await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetDivisionVisibleLocation.id }));
   expectToolError(
     await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetForeignLocation.id }),
+    /not found|forbidden/i
+  );
+  expectToolError(
+    await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetDivisionForeignLocation.id }),
     /not found|forbidden/i
   );
   expectToolError(
     await call(boundaryToken.accessToken, "rhema_get_record", { entity: "asset", id: assetOther.id }),
     /not found/i
   );
+  const updateVisible = await boundaryCookie.json("PATCH", `/api/assets/${assetDivisionVisibleLocation.id}`, {
+    name: `Updated Visible Asset ${suffix}`
+  });
+  assert.equal(updateVisible.status, 200, JSON.stringify(updateVisible.data));
+  const updateForeign = await boundaryCookie.json("PATCH", `/api/assets/${assetDivisionForeignLocation.id}`, {
+    name: `Updated Foreign Asset ${suffix}`
+  });
+  assert.equal(updateForeign.status, 403, JSON.stringify(updateForeign.data));
 
   const tasks = expectToolOk(
     await call(boundaryToken.accessToken, "rhema_list_records", { entity: "task" })
@@ -1671,4 +1731,242 @@ test("invalid workbooks are rejected before a batch or file is created", async (
   assert.equal(response.status, 400);
   assert.equal(await db.aiImportBatch.count({ where: { idempotencyKey: "invalid-workbook-upload" } }), 0);
   assert.equal(readdirSync(app.importRoot).length, beforeFiles);
+});
+
+test("finance review and reversal reject inaccessible relationships and sanitise responses", async () => {
+  const suffix = Date.now().toString();
+  const financeEmail = `finance-integrity-${suffix}@test.local`;
+  const financeUserResponse = await admin.json("POST", "/api/users", {
+    name: "Finance Integrity Operator",
+    email: financeEmail,
+    password: "finance-integrity-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [rab.id],
+    canAccessFinance: true
+  });
+  assert.equal(financeUserResponse.status, 201, JSON.stringify(financeUserResponse.data));
+  const financeCookie = createCookieClient(BASE);
+  const financeSignIn = await financeCookie.signIn(financeEmail, "finance-integrity-password-123");
+  assert.equal(financeSignIn.authenticated, true);
+  const financeUser = await db.user.findUniqueOrThrow({ where: { email: financeEmail } });
+  const adminUser = await db.user.findUniqueOrThrow({ where: { email: ADMIN.email } });
+  const account = await db.financialAccount.findFirstOrThrow();
+
+  const otherOrg = await db.organisation.create({ data: { name: `Finance Other ${suffix}` } });
+  const otherDivision = await db.division.create({
+    data: { orgId: otherOrg.id, name: "Finance Other Division", code: `FOD${suffix}` }
+  });
+  const otherUser = await db.user.create({
+    data: {
+      orgId: otherOrg.id,
+      name: "Finance Other User",
+      email: `finance-other-${suffix}@test.local`,
+      passwordHash: "not-used-in-tests",
+      role: "ADMIN"
+    }
+  });
+  const foreignCustomer = await db.customer.create({ data: { orgId: otherOrg.id, name: `Foreign Finance Customer ${suffix}` } });
+  const foreignSupplier = await db.supplier.create({ data: { orgId: otherOrg.id, name: `Foreign Finance Supplier ${suffix}` } });
+  const foreignOrder = await db.order.create({
+    data: {
+      orderNumber: `FOR-${suffix}`,
+      customerId: foreignCustomer.id,
+      divisionId: otherDivision.id,
+      createdById: otherUser.id
+    }
+  });
+  const foreignSource = await db.transaction.create({
+    data: {
+      orgId: otherOrg.id,
+      accountId: account.id,
+      divisionId: otherDivision.id,
+      type: "INCOME",
+      amount: 3,
+      occurredAt: new Date(),
+      description: "Foreign source transaction",
+      recordedById: otherUser.id
+    }
+  });
+
+  const foreignLinked = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "EXPENSE",
+      amount: 7,
+      occurredAt: new Date(),
+      description: "Foreign linked transaction",
+      customerId: foreignCustomer.id,
+      supplierId: foreignSupplier.id,
+      orderId: foreignOrder.id,
+      recordedById: otherUser.id
+    }
+  });
+  const foreignReversal = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "EXPENSE",
+      amount: 4,
+      occurredAt: new Date(),
+      description: "Foreign reversal identifiers",
+      customerId: foreignCustomer.id,
+      supplierId: foreignSupplier.id,
+      orderId: foreignOrder.id,
+      reversesTransactionId: foreignSource.id,
+      recordedById: otherUser.id
+    }
+  });
+
+  const visibleCustomer = await db.customer.create({ data: { orgId, name: `Visible Finance Customer ${suffix}` } });
+  const visibleSupplier = await db.supplier.create({ data: { orgId, name: `Visible Finance Supplier ${suffix}` } });
+  const visibleOrder = await db.order.create({
+    data: {
+      orderNumber: `VOR-${suffix}`,
+      customerId: visibleCustomer.id,
+      divisionId: rab.id,
+      createdById: adminUser.id
+    }
+  });
+  const validOriginal = await db.transaction.create({
+    data: {
+      orgId,
+      accountId: account.id,
+      divisionId: rab.id,
+      type: "INCOME",
+      amount: 9,
+      occurredAt: new Date(),
+      description: "Valid linked transaction",
+      customerId: visibleCustomer.id,
+      supplierId: visibleSupplier.id,
+      orderId: visibleOrder.id,
+      recordedById: adminUser.id
+    }
+  });
+
+  const beforeOriginal = await db.transaction.findUniqueOrThrow({ where: { id: foreignLinked.id } });
+  const beforeCount = await db.transaction.count();
+  const beforeReverseAudit = await db.auditEvent.count({ where: { action: "finance.transaction.reverse" } });
+  const rejected = await financeCookie.json("POST", `/api/finance/transactions/${foreignLinked.id}/reverse`, {
+    reason: "Attempt hidden relationships"
+  });
+  assert.equal(rejected.status, 409, JSON.stringify(rejected.data));
+  const afterOriginal = await db.transaction.findUniqueOrThrow({ where: { id: foreignLinked.id } });
+  assert.equal(afterOriginal.customerId, beforeOriginal.customerId);
+  assert.equal(afterOriginal.supplierId, beforeOriginal.supplierId);
+  assert.equal(afterOriginal.orderId, beforeOriginal.orderId);
+  assert.equal(afterOriginal.reviewStatus, beforeOriginal.reviewStatus);
+  assert.equal(afterOriginal.createdAt.getTime(), beforeOriginal.createdAt.getTime());
+  assert.equal(await db.transaction.count(), beforeCount, "a rejected reversal must not create a transaction");
+  assert.equal(
+    await db.auditEvent.count({ where: { action: "finance.transaction.reverse" } }),
+    beforeReverseAudit,
+    "a rejected reversal must not write a successful audit event"
+  );
+
+  const review = await admin.json("POST", `/api/finance/transactions/${foreignReversal.id}/review`, {
+    reviewStatus: "DISPUTED",
+    note: "Review hidden links"
+  });
+  assert.equal(review.status, 200, JSON.stringify(review.data));
+  assert.equal(review.data.customerId, null, "review must hide a foreign customer");
+  assert.equal(review.data.supplierId, null, "review must hide a foreign supplier");
+  assert.equal(review.data.orderId, null, "review must hide a foreign order");
+  assert.equal(review.data.reversesTransactionId, null, "review must hide a foreign reversal");
+  assert.equal(review.data.recordedById, null, "review must hide a foreign recorder id");
+  assert.equal(review.data.recordedBy, null, "review must hide a foreign recorder");
+  assert.equal(review.data.reviewStatus, "DISPUTED");
+  const reviewedRow = await db.transaction.findUniqueOrThrow({ where: { id: foreignReversal.id } });
+  assert.equal(reviewedRow.customerId, foreignCustomer.id, "review must not alter relationship ownership");
+  assert.equal(reviewedRow.supplierId, foreignSupplier.id, "review must not alter relationship ownership");
+  assert.equal(reviewedRow.orderId, foreignOrder.id, "review must not alter relationship ownership");
+  const reviewAudit = await db.auditEvent.findFirst({
+    where: { action: "finance.transaction.review", entityId: foreignReversal.id }
+  });
+  assert.equal(reviewAudit?.actorId, adminUser.id);
+
+  const valid = await financeCookie.json("POST", `/api/finance/transactions/${validOriginal.id}/reverse`, {
+    reason: "Valid same-division reversal"
+  });
+  assert.equal(valid.status, 201, JSON.stringify(valid.data));
+  assert.equal(valid.data.customerId, visibleCustomer.id, "a valid reversal must preserve the customer");
+  assert.equal(valid.data.supplierId, visibleSupplier.id, "a valid reversal must preserve the supplier");
+  assert.equal(valid.data.orderId, visibleOrder.id, "a valid reversal must preserve the order");
+  assert.equal(valid.data.reversesTransactionId, validOriginal.id);
+  assert.equal(valid.data.recordedById, financeUser.id);
+  assert.equal(Object.hasOwn(valid.data, "customer"), false, "reversal response must not expose nested customer records");
+  assert.equal(Object.hasOwn(valid.data, "supplier"), false, "reversal response must not expose nested supplier records");
+  assert.equal(Object.hasOwn(valid.data, "order"), false, "reversal response must not expose nested order records");
+  const reversalRow = await db.transaction.findUniqueOrThrow({ where: { id: valid.data.id } });
+  assert.equal(reversalRow.customerId, visibleCustomer.id);
+  assert.equal(reversalRow.supplierId, visibleSupplier.id);
+  assert.equal(reversalRow.orderId, visibleOrder.id);
+  assert.equal(reversalRow.reversesTransactionId, validOriginal.id);
+  const reversalAudit = await db.auditEvent.findFirst({
+    where: { action: "finance.transaction.reverse", entityId: reversalRow.id }
+  });
+  assert.equal(reversalAudit?.actorId, financeUser.id, "the reversal audit must name the human actor");
+});
+
+test("read-only executives cannot be task assignees", async () => {
+  const suffix = Date.now().toString();
+  const title = `Executive task ${suffix}`;
+  const invalid = await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+    entity: "task",
+    values: { divisionId: rab.id, title, assignedToId: daddyId }
+  });
+  expectToolError(invalid, /write access/i);
+  assert.equal(await db.task.count({ where: { title } }), 0);
+
+  const validTitle = `Valid task ${suffix}`;
+  const valid = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_create_record", {
+      entity: "task",
+      values: { divisionId: rab.id, title: validTitle, assignedToId: praiseId }
+    })
+  );
+  assert.ok(valid.after.id);
+
+  const historical = await db.task.create({
+    data: {
+      divisionId: rab.id,
+      title: `Historical executive task ${suffix}`,
+      assignedToId: daddyId,
+      createdById: prestigeId
+    }
+  });
+  const listed = await admin.json("GET", "/api/tasks");
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.find((row) => row.id === historical.id)?.assignedToId, null);
+  const complete = await daddyCookie.json("POST", `/api/tasks/${historical.id}/complete`);
+  assert.equal(complete.status, 403);
+
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Tasks");
+  sheet.addRow(["divisionCode", "title", "assignedToEmail"]);
+  sheet.addRow(["RAB", `Imported executive task ${suffix}`, "daddy@test.local"]);
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+  const form = new FormData();
+  form.set("file", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "tasks.xlsx");
+  form.set("entity", "task");
+  form.set("idempotencyKey", `task-import-${suffix}`);
+  const uploadResponse = await fetch(`${BASE}/api/ai/imports`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.prestigeClaude.accessToken}` },
+    body: form
+  });
+  const upload = await uploadResponse.json();
+  assert.equal(uploadResponse.status, 201, JSON.stringify(upload));
+  const prepared = expectToolOk(
+    await call(tokens.prestigeClaude.accessToken, "rhema_prepare_import", {
+      batchId: upload.batchId,
+      sheetName: "Tasks",
+      mapping: { divisionCode: "divisionCode", title: "title", assignedToEmail: "assignedToEmail" }
+    })
+  );
+  assert.equal(prepared.preview.summary.error, 1);
+  assert.match(JSON.stringify(prepared.preview.rows), /does not have write access/i);
+  assert.equal(await db.task.count({ where: { title: `Imported executive task ${suffix}` } }), 0);
 });

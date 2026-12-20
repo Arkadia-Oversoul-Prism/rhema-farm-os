@@ -241,9 +241,9 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
   const orgId = await actorOrgId(actor);
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
-  const locationScope = { OR: [{ locationId: null }, { location: { divisionId: { in: ids ?? [] } } }] };
+  const locationScope = ids === null ? {} : { OR: [{ locationId: null }, { location: { divisionId: { in: ids } } }] };
   const scope = data.divisionId
-    ? { divisionId: data.divisionId }
+    ? { AND: [{ divisionId: data.divisionId }, locationScope] }
     : hasOrgWideAccess(actor)
       ? {}
       : { AND: [{ OR: [{ divisionId: { in: ids ?? [] } }, { divisionId: null }] }, locationScope] };

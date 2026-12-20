@@ -3,8 +3,7 @@ import { Notice } from "@/components/Notice";
 import { requirePageActor } from "@/lib/session";
 import { hasCapability } from "@/lib/permissions";
 import { listDivisions } from "@/lib/services/organisation";
-import { listAccounts, listCategories, listTransactions } from "@/lib/services/finance";
-import { prisma } from "@/lib/db";
+import { listAccounts, listCategories, listReversedTransactionIds, listTransactions } from "@/lib/services/finance";
 import { addTransactionAction, reverseTransactionAction, reviewTransactionAction } from "@/app/actions";
 import { label, money, shortDate, today } from "@/lib/format";
 
@@ -20,14 +19,13 @@ export default async function FinancePage({
   const canWrite = hasCapability(actor, "finance:write");
   const canReview = hasCapability(actor, "asset:verify");
 
-  const [divisions, categories, accounts, transactions, reversed] = await Promise.all([
+  const [divisions, categories, accounts, transactions, reversedIds] = await Promise.all([
     listDivisions(actor),
     listCategories(actor),
     listAccounts(actor),
     listTransactions(actor, { limit: 100 }),
-    prisma.transaction.findMany({ where: { reversesTransactionId: { not: null } }, select: { reversesTransactionId: true } })
+    listReversedTransactionIds(actor)
   ]);
-  const reversedIds = new Set(reversed.map((row) => row.reversesTransactionId));
 
   const income = transactions.filter((row) => row.type === "INCOME").reduce((total, row) => total + Number(row.amount), 0);
   const expense = transactions.filter((row) => row.type === "EXPENSE").reduce((total, row) => total + Number(row.amount), 0);

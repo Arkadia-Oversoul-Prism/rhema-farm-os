@@ -176,6 +176,7 @@ The public connection page is served at `/docs/ai-connections`.
 - Organisation scoping covers shared master data, audit reads and operational/sales records: `Supplier`, `Ingredient`, `Recipe`, `Customer`, `AuditEvent`, `Asset`, `Product`, `FinishedGood`, `StockMovement` and `Transaction` are filtered by the actor's organisation. Cross-organisation reads return not found or forbidden.
 - New records with a null division are still owned by the authenticated actor's organisation; a client cannot choose the owning organisation. Cross-organisation foreign keys (for example a product linked to another organisation's finished stock) are rejected.
 - Single-record reads apply the same relationship sanitisation as collection reads. A visible finished good no longer exposes a product from an invisible division, and finance transactions do not expose invisible customer, supplier, order or reversal identifiers.
+- Finance review and reversal responses use the same transaction sanitiser as list/get. Reversal rejects a source transaction with an inaccessible customer, supplier, order or incompatible order division before any mutation; a rejected reversal creates no transaction and no successful audit event.
 
 ## Null-division read policy
 
@@ -183,19 +184,20 @@ Null division is not one universal visibility rule. The domain meaning and exist
 
 | Resource | Meaning of null division | Read/write policy |
 |---|---|---|
-| `Asset` | Organisation-wide shared asset. `createAsset` permits an asset with no division and no location; the existing workflow uses these for shared/church assets. | Visible to any organisation member with `ops:read` when its location is null or in a visible division. A location in another division still hides it. `getAsset`, `listAssets`, `updateAsset` and AI retrieval agree. |
-| `FinishedGood` | Unassigned or legacy stock. `completeBatch` always creates a division-bound finished good; a null-division finished good is not treated as a shared stock pool. | Visible only to an actor with organisation-wide access. Division-scoped list, get, update and AI retrieval treat it as not found. Historical rows are retained unchanged, not reassigned. |
+| `Asset` | Organisation-wide shared asset. `createAsset` permits an asset with no division and no location; the existing workflow uses these for shared/church assets. | Visible to any organisation member with `ops:read` when its location is null or in a visible division. A location in another division hides the asset from both filtered and unfiltered lists. `getAsset`, `listAssets`, `updateAsset` and AI retrieval apply the same location rule. |
+| `FinishedGood` | Unassigned or legacy stock. `completeBatch` always creates a division-bound finished good; a null-division finished good is not treated as a shared stock pool. | Visible only to an actor with organisation-wide access. Division-scoped list, get and AI retrieval treat it as not found. There is no finished-good update endpoint in this repository. Historical rows are retained unchanged, not reassigned. |
 | `Transaction` | Organisation-wide finance. `createTransaction` now permits a null division only for an actor with organisation-wide finance access. | Organisation-wide actors may list, get, review and reverse it. Division-scoped finance users do not see it in lists and receive not-found on direct get, review or reversal. Historical rows are retained unchanged, not reassigned. |
 
 A null-division asset with a foreign-division location is still hidden. A null-division finished good or transaction is never widened to a division-scoped actor merely because its `orgId` matches.
 
 ## Task-assignee policy
 
-A task is actionable work in a division. Completion already requires `WRITE` division access (`completeTask` calls `assertDivisionAccess(..., "WRITE")`). Therefore an assignee must be an active member of the same organisation **and** hold `WRITE` access to the task's division, or have an organisation-wide role.
+A task is actionable work in a division. Completion requires `WRITE` division access (`completeTask` calls `assertDivisionAccess(..., "WRITE")`) and rejects read-only `EXECUTIVE` accounts. Therefore an assignee must be an active member of the same organisation **and** hold `WRITE` access to the task's division. `ADMIN` remains eligible through organisation-wide access; read-only `EXECUTIVE` is not.
 
-- `createTask` rejects an assignee without that access.
+- `createTask` rejects an assignee without that access, including a read-only `EXECUTIVE`.
 - Imported tasks apply the same check during preparation.
-- `listTasks` and `getTask` hide `assignedToId` when the stored assignee is inactive, in another organisation or lacks write access to the task's division.
+- `listTasks`, `getTask`, AI task retrieval and operational summaries hide `assignedToId` when the stored assignee is inactive, in another organisation, read-only or otherwise lacks write access to the task's division.
+- Historical task rows are retained. An existing assignment to a read-only executive is treated as ineligible and is not silently reassigned or deleted.
 - No task update endpoint exists in this repository; if one is added, it must use the same policy.
 
 ## Database writer trust boundary
@@ -296,7 +298,7 @@ npm run db:reconcile-ownership -- --file ./legacy-ownership.json
 npm run db:reconcile-ownership -- --file ./legacy-ownership.json --apply
 ```
 
-5. Run `npx prisma migrate deploy` (or apply the three migrations in order in a disposable environment). The migration applies the mapping to any row that is still null, then re-checks every cross-organisation relation. It aborts with the affected primary keys rather than assigning a guess.
+5. Run `npx prisma migrate deploy` (or apply the four migrations in order in a disposable environment). The migration applies the mapping to any row that is still null, then re-checks every cross-organisation relation. It aborts with the affected primary keys rather than assigning a guess.
 6. After a successful migration, remove the temporary table:
 
 ```bash

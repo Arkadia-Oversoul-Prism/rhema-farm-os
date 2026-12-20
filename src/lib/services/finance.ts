@@ -16,6 +16,45 @@ type TransactionLinks = {
   reverses: { orgId: string; divisionId: string | null } | null;
 };
 
+type TransactionWithVisibilityLinks = TransactionLinks & {
+  customerId: string | null;
+  supplierId: string | null;
+  orderId: string | null;
+  reversesTransactionId: string | null;
+  recordedById: string;
+  recordedBy: { id: string; name: string; orgId: string } | null;
+};
+
+export const transactionVisibilityInclude = {
+  recordedBy: { select: { id: true, name: true, orgId: true } },
+  customer: { select: { orgId: true } },
+  supplier: { select: { orgId: true } },
+  order: { select: { divisionId: true, division: { select: { orgId: true } } } },
+  reverses: { select: { orgId: true, divisionId: true } }
+} as const;
+
+export function sanitizeTransaction<T extends TransactionWithVisibilityLinks>(
+  actor: Actor,
+  orgId: string,
+  visibleDivisionIds: string[] | null,
+  transaction: T
+) {
+  const links = transactionLinkVisibility(actor, orgId, visibleDivisionIds, transaction);
+  const recorderVisible = Boolean(transaction.recordedBy && transaction.recordedBy.orgId === orgId);
+  const { customer, supplier, order, reverses, ...base } = transaction;
+  return {
+    ...base,
+    customerId: links.customerVisible ? transaction.customerId : null,
+    supplierId: links.supplierVisible ? transaction.supplierId : null,
+    orderId: links.orderVisible ? transaction.orderId : null,
+    reversesTransactionId: links.reversalVisible ? transaction.reversesTransactionId : null,
+    recordedById: recorderVisible ? transaction.recordedById : null,
+    recordedBy: recorderVisible && transaction.recordedBy
+      ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name }
+      : null
+  };
+}
+
 export function transactionLinkVisibility(
   actor: Actor,
   orgId: string,
@@ -216,30 +255,28 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
       division: { select: { id: true, name: true } },
       category: true,
       account: true,
-      recordedBy: { select: { id: true, name: true, orgId: true } },
-      customer: { select: { orgId: true } },
-      supplier: { select: { orgId: true } },
-      order: { select: { divisionId: true, division: { select: { orgId: true } } } },
-      reverses: { select: { orgId: true, divisionId: true } },
+      ...transactionVisibilityInclude,
       evidence: { where: evidenceWhere }
     }
   });
-  return transactions.map((transaction) => {
-    const recorderVisible = Boolean(transaction.recordedBy && transaction.recordedBy.orgId === orgId);
-    const links = transactionLinkVisibility(actor, orgId, ids, transaction);
-    const { customer, supplier, order, reverses, ...base } = transaction;
-    return {
-      ...base,
-      customerId: links.customerVisible ? transaction.customerId : null,
-      supplierId: links.supplierVisible ? transaction.supplierId : null,
-      orderId: links.orderVisible ? transaction.orderId : null,
-      reversesTransactionId: links.reversalVisible ? transaction.reversesTransactionId : null,
-      recordedById: recorderVisible ? transaction.recordedById : null,
-      recordedBy: recorderVisible && transaction.recordedBy
-        ? { id: transaction.recordedBy.id, name: transaction.recordedBy.name }
-        : null
-    };
+  return transactions.map((transaction) => sanitizeTransaction(actor, orgId, ids, transaction));
+}
+
+export async function listReversedTransactionIds(actor: Actor): Promise<Set<string>> {
+  if (!hasCapability(actor, "finance:read")) throw new ApiError(403, "Financial access is restricted.");
+  const orgId = await actorOrgId(actor);
+  const ids = await visibleDivisionIds(actor);
+  const rows = await prisma.transaction.findMany({
+    where: {
+      orgId,
+      reversesTransactionId: { not: null },
+      ...(hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } })
+    },
+    select: { reversesTransactionId: true }
   });
+  return new Set(
+    rows.map((row) => row.reversesTransactionId).filter((id): id is string => Boolean(id))
+  );
 }
 
 export const reviewInput = z.object({
@@ -257,22 +294,29 @@ export async function reviewTransaction(actor: Actor, transactionId: string, inp
     throw new ApiError(400, "Record how the transaction was verified.");
   }
   const orgId = await actorOrgId(actor);
-  const transaction = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
+  const transaction = requireFound(
+    await prisma.transaction.findFirst({
+      where: { id: transactionId, orgId },
+      include: transactionVisibilityInclude
+    }),
+    "Transaction not found."
+  );
   if (transaction.divisionId === null && !hasOrgWideAccess(actor)) {
     throw new ApiError(404, "Transaction not found.");
   }
   if (transaction.divisionId) await assertDivisionAccess(actor, transaction.divisionId, "WRITE");
-  return withAudit(
+  const updated = await withAudit(
     (tx) => tx.transaction.update({ where: { id: transaction.id }, data: { reviewStatus: data.reviewStatus } }),
-    (updated) => ({
+    (result) => ({
       actorId: actor.id,
       action: "finance.transaction.review",
       entityType: "Transaction",
       entityId: transaction.id,
       divisionId: transaction.divisionId,
-      context: { reviewStatus: updated.reviewStatus, note: data.note ?? null }
+      context: { reviewStatus: result.reviewStatus, note: data.note ?? null }
     })
   );
+  return sanitizeTransaction(actor, orgId, await visibleDivisionIds(actor), { ...transaction, ...updated });
 }
 
 export const reversalInput = z.object({
@@ -284,7 +328,13 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
   if (!hasCapability(actor, "finance:write")) throw new ApiError(403, "Financial access is restricted.");
   const data = reversalInput.parse(input);
   const orgId = await actorOrgId(actor);
-  const original = requireFound(await prisma.transaction.findFirst({ where: { id: transactionId, orgId } }), "Transaction not found.");
+  const original = requireFound(
+    await prisma.transaction.findFirst({
+      where: { id: transactionId, orgId },
+      include: transactionVisibilityInclude
+    }),
+    "Transaction not found."
+  );
   if (original.divisionId === null && !hasOrgWideAccess(actor)) {
     throw new ApiError(404, "Transaction not found.");
   }
@@ -293,7 +343,20 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
     await assertDivisionAccess(actor, original.divisionId, "WRITE");
   }
 
-  return withAudit(
+  const ids = await visibleDivisionIds(actor);
+  const links = transactionLinkVisibility(actor, orgId, ids, original);
+  const hiddenRelationship =
+    (original.customerId !== null && !links.customerVisible) ||
+    (original.supplierId !== null && !links.supplierVisible) ||
+    (original.orderId !== null && !links.orderVisible);
+  if (hiddenRelationship) {
+    throw new ApiError(409, "The transaction has relationships you cannot access; no reversal was created.");
+  }
+  if (original.divisionId && original.order && original.order.divisionId !== original.divisionId) {
+    throw new ApiError(409, "The transaction order belongs to another division; no reversal was created.");
+  }
+
+  const reversal = await withAudit(
     async (tx) => {
       const already = await tx.transaction.findFirst({ where: { reversesTransactionId: original.id } });
       if (already) throw new ApiError(409, "This transaction has already been reversed.");
@@ -315,16 +378,18 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
           reviewStatus: "RECORDED",
           recordedById: actor.id,
           reversesTransactionId: original.id
-        }
+        },
+        include: transactionVisibilityInclude
       });
     },
-    (reversal) => ({
+    (created) => ({
       actorId: actor.id,
       action: "finance.transaction.reverse",
       entityType: "Transaction",
-      entityId: reversal.id,
+      entityId: created.id,
       divisionId: original.divisionId,
       context: { reverses: original.id, amount: toNumber(original.amount), reason: data.reason }
     })
   );
+  return sanitizeTransaction(actor, orgId, ids, reversal);
 }
