@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 20
     env:
       DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+      MIGRATION_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
       SEED_ADMIN_EMAIL: zahrunenova@gmail.com
       SEED_MANAGER_EMAIL: praiseyusuf22@gmail.com
       SEED_ADMIN_NAME: Business Administrator
