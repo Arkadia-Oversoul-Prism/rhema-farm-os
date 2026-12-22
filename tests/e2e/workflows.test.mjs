@@ -818,9 +818,25 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
     method: "VERIFIED_COUNT",
     methodDetails: "Counted by hand at the gate",
     recountedAt: "2026-06-02T08:00:00.000Z",
+    idempotencyKey: "recount-key-001",
     difference: 9999
   });
   assert.equal(recount.status, 201, JSON.stringify(recount.data));
+  const recountReplay = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    resultingQuantity: 520, method: "VERIFIED_COUNT",
+    methodDetails: "Counted by hand at the gate", reason: undefined,
+    recountedAt: "2026-06-02T08:00:00.000Z", idempotencyKey: "recount-key-001"
+  });
+  assert.equal(recountReplay.status, 201);
+  assert.equal(recountReplay.data.id, recount.data.id);
+  const recountConflict = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    resultingQuantity: 521, method: "VERIFIED_COUNT",
+    methodDetails: "Counted by hand at the gate",
+    recountedAt: "2026-06-02T08:00:00.000Z", idempotencyKey: "recount-key-001"
+  });
+  assert.equal(recountConflict.status, 409, "a reused recount key with changed payload must conflict");
   assert.equal(recount.data.previousQuantity, 500);
   assert.equal(recount.data.difference, 20);
 
@@ -849,9 +865,23 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
     cohortId: cohort.data.id,
     inspectedAt: "2026-06-03T07:00:00.000Z",
     mortalityCount: 0,
-    notes: "No dead fish seen"
+    notes: "No dead fish seen",
+    idempotencyKey: "inspect-key-001"
   });
   assert.equal(zeroInspection.status, 201, JSON.stringify(zeroInspection.data));
+  const inspectionReplay = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    inspectedAt: "2026-06-03T07:00:00.000Z", mortalityCount: 0,
+    notes: "No dead fish seen", idempotencyKey: "inspect-key-001"
+  });
+  assert.equal(inspectionReplay.status, 201);
+  assert.equal(inspectionReplay.data.id, zeroInspection.data.id);
+  const inspectionConflict = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    inspectedAt: "2026-06-03T07:00:00.000Z", mortalityCount: 1,
+    notes: "No dead fish seen", idempotencyKey: "inspect-key-001"
+  });
+  assert.equal(inspectionConflict.status, 409, "a reused inspection key with changed mortality must conflict");
   assert.equal(zeroInspection.data.mortalityCount, 0);
   assert.equal(zeroInspection.data.mortalities.length, 0);
 
@@ -889,9 +919,23 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
     feedType: "Grower pellets",
     quantity: 2,
     quantityUnit: "kg",
-    status: "FED"
+    status: "FED",
+    idempotencyKey: "feeding-key-001"
   });
   assert.equal(morning.status, 201, JSON.stringify(morning.data));
+  const feedingReplay = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    fedAt: "2026-06-05T07:00:00.000Z", feedType: "Grower pellets",
+    quantity: 2, quantityUnit: "kg", status: "FED", idempotencyKey: "feeding-key-001"
+  });
+  assert.equal(feedingReplay.status, 201);
+  assert.equal(feedingReplay.data.id, morning.data.id);
+  const feedingConflict = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    fedAt: "2026-06-05T07:00:00.000Z", feedType: "Grower pellets",
+    quantity: 3, quantityUnit: "kg", status: "FED", idempotencyKey: "feeding-key-001"
+  });
+  assert.equal(feedingConflict.status, 409, "a reused feeding key with changed quantity must conflict");
   const evening = await manager.json("POST", "/api/aquaculture/feeding", {
     unitId: unit.data.id,
     cycleId: cycle.data.id,
@@ -1019,9 +1063,29 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
     startedAt: "2026-06-08T10:00:00.000Z",
     endedAt: "2026-06-08T12:00:00.000Z",
     withdrawalDays: 21,
-    reason: "Bacterial lesions"
+    reason: "Bacterial lesions",
+    idempotencyKey: "treatment-key-001"
   });
   assert.equal(treatment.status, 201, JSON.stringify(treatment.data));
+  const treatmentReplay = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    incidentId: incident.data.id, name: "Oxytetracycline bath",
+    activeIngredient: "Oxytetracycline", doseAmount: 5, doseUnit: "g",
+    concentration: 50, concentrationUnit: "mg/L", applicationMethod: "Bath",
+    startedAt: "2026-06-08T10:00:00.000Z", endedAt: "2026-06-08T12:00:00.000Z",
+    withdrawalDays: 21, reason: "Bacterial lesions", idempotencyKey: "treatment-key-001"
+  });
+  assert.equal(treatmentReplay.status, 201);
+  assert.equal(treatmentReplay.data.id, treatment.data.id);
+  const treatmentConflict = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    incidentId: incident.data.id, name: "Oxytetracycline bath",
+    activeIngredient: "Oxytetracycline", doseAmount: 6, doseUnit: "g",
+    concentration: 50, concentrationUnit: "mg/L", applicationMethod: "Bath",
+    startedAt: "2026-06-08T10:00:00.000Z", endedAt: "2026-06-08T12:00:00.000Z",
+    withdrawalDays: 21, reason: "Bacterial lesions", idempotencyKey: "treatment-key-001"
+  });
+  assert.equal(treatmentConflict.status, 409, "a reused treatment key with changed dose must conflict");
   assert.equal(treatment.data.incidentId, incident.data.id);
   assert.equal(Number(treatment.data.doseAmount), 5);
   assert.equal(treatment.data.doseUnit, "g");
