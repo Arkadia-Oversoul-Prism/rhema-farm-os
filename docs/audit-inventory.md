@@ -19,6 +19,11 @@ writing function lacks a transaction-bound audit event or the action list change
 | aquaculture | createCohort | fishCohort | withAudit (one transaction) | aqua.cohort.create | Yes |
 | aquaculture | recordObservation | aquacultureObservation | withAudit (one transaction) | aqua.observation.record | Yes |
 | aquaculture | recordMortality | fishCohort, mortalityRecord | withSerializable + recordAudit(tx) | aqua.mortality.record | Yes |
+| aquaculture | recordCohortRecount | fishCohort, aquacultureCohortRecount | withSerializable + recordAudit(tx) | aqua.recount.record | Yes |
+| aquaculture | recordInspection | aquacultureInspection, mortalityRecord, fishCohort | withSerializable + recordAudit(tx) | aqua.inspection.record + aqua.mortality.record | Yes |
+| aquaculture | recordFeedingEvent | aquacultureFeedingEvent | withSerializable + recordAudit(tx) | aqua.feeding.record | Yes |
+| aquaculture | recordTreatment | aquacultureTreatment | withSerializable + recordAudit(tx) | aqua.treatment.record | Yes |
+| aquaculture | recordIncidentEvidence | aquacultureIncident (evidence link), media | withSerializable + recordAudit(tx) | aqua.incident.evidence.attach | Yes; staged media discarded on failure |
 | aquaculture | createIncident | aquacultureIncident | withAudit (one transaction) | aqua.incident.open | Yes |
 | aquaculture | updateIncident | aquacultureIncident | withAudit (one transaction) | aqua.incident.update | Yes |
 | assets | createAsset | asset | withAudit (one transaction) | asset.create | Yes |
@@ -36,6 +41,7 @@ writing function lacks a transaction-bound audit event or the action list change
 | finance | reviewTransaction | transaction | withAudit (one transaction) | finance.transaction.review | Yes |
 | finance | reverseTransaction | transaction | withAudit (one transaction) | finance.transaction.reverse | Yes |
 | media | createMedia | media | withAudit (one transaction) | media.upload | Yes |
+| media | discardMedia | media | withSerializable + recordAudit(tx) | media.discard | Yes |
 | organisation | createDivision | division | withAudit (one transaction) | division.create | Yes |
 | organisation | createLocation | location | withAudit (one transaction) | location.create | Yes |
 | organisation | createUser | user | withAudit (one transaction) | user.create | Yes |

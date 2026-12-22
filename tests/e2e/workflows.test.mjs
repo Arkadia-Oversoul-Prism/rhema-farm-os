@@ -782,3 +782,433 @@ test("J. feed inventory is isolated by division, including indirect stock moveme
   assert.ok(adminNames.includes("D1 Maize"));
   assert.ok(adminNames.includes("D2 Maize"));
 });
+
+test("K. aquaculture cohort operations: recount, inspections, feeding, treatment, evidence", async () => {
+  const aquaculture = division("AQUA");
+
+  const unit = await manager.json("POST", "/api/aquaculture/units", {
+    divisionId: aquaculture.id,
+    name: "Recount Pond",
+    type: "POND"
+  });
+  assert.equal(unit.status, 201, JSON.stringify(unit.data));
+
+  const cycle = await manager.json("POST", "/api/aquaculture/cycles", {
+    unitId: unit.data.id,
+    name: "Cycle 2026-K",
+    startedAt: "2026-06-01"
+  });
+  assert.equal(cycle.status, 201, JSON.stringify(cycle.data));
+
+  const cohort = await manager.json("POST", "/api/aquaculture/cohorts", {
+    cycleId: cycle.data.id,
+    label: "Cohort K",
+    quantity: 500,
+    stage: "JUVENILE"
+  });
+  assert.equal(cohort.status, 201, JSON.stringify(cohort.data));
+  assert.equal(cohort.data.currentQuantity, 500);
+
+  // Recount increases stock, difference computed on the server.
+  const recount = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    resultingQuantity: 520,
+    method: "VERIFIED_COUNT",
+    methodDetails: "Counted by hand at the gate",
+    recountedAt: "2026-06-02T08:00:00.000Z",
+    idempotencyKey: "recount-key-001",
+    difference: 9999
+  });
+  assert.equal(recount.status, 201, JSON.stringify(recount.data));
+  const recountReplay = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    resultingQuantity: 520, method: "VERIFIED_COUNT",
+    methodDetails: "Counted by hand at the gate", reason: undefined,
+    recountedAt: "2026-06-02T08:00:00.000Z", idempotencyKey: "recount-key-001"
+  });
+  assert.equal(recountReplay.status, 201);
+  assert.equal(recountReplay.data.id, recount.data.id);
+  const recountConflict = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    resultingQuantity: 521, method: "VERIFIED_COUNT",
+    methodDetails: "Counted by hand at the gate",
+    recountedAt: "2026-06-02T08:00:00.000Z", idempotencyKey: "recount-key-001"
+  });
+  assert.equal(recountConflict.status, 409, "a reused recount key with changed payload must conflict");
+  assert.equal(recount.data.previousQuantity, 500);
+  assert.equal(recount.data.difference, 20);
+
+  const estimated = await manager.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    resultingQuantity: 510,
+    method: "ESTIMATED_COUNT",
+    methodDetails: "Visual estimate",
+    recountedAt: "2026-06-02T18:00:00.000Z"
+  });
+  assert.equal(estimated.status, 201);
+  assert.equal(estimated.data.method, "ESTIMATED_COUNT");
+
+  const recountHistory = await manager.json("GET", `/api/aquaculture/recounts?cohortId=${cohort.data.id}`);
+  assert.equal(recountHistory.status, 200);
+  assert.equal(recountHistory.data.length, 2);
+  assert.equal(recountHistory.data[0].method, "ESTIMATED_COUNT");
+  assert.equal(recountHistory.data[1].method, "VERIFIED_COUNT");
+
+  // Zero-mortality inspection: saved, no stock change, no mortality record.
+  const zeroInspection = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    inspectedAt: "2026-06-03T07:00:00.000Z",
+    mortalityCount: 0,
+    notes: "No dead fish seen",
+    idempotencyKey: "inspect-key-001"
+  });
+  assert.equal(zeroInspection.status, 201, JSON.stringify(zeroInspection.data));
+  const inspectionReplay = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    inspectedAt: "2026-06-03T07:00:00.000Z", mortalityCount: 0,
+    notes: "No dead fish seen", idempotencyKey: "inspect-key-001"
+  });
+  assert.equal(inspectionReplay.status, 201);
+  assert.equal(inspectionReplay.data.id, zeroInspection.data.id);
+  const inspectionConflict = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    inspectedAt: "2026-06-03T07:00:00.000Z", mortalityCount: 1,
+    notes: "No dead fish seen", idempotencyKey: "inspect-key-001"
+  });
+  assert.equal(inspectionConflict.status, 409, "a reused inspection key with changed mortality must conflict");
+  assert.equal(zeroInspection.data.mortalityCount, 0);
+  assert.equal(zeroInspection.data.mortalities.length, 0);
+
+  const afterZero = await manager.json("GET", `/api/aquaculture/cohorts?cycleId=${cycle.data.id}`);
+  assert.equal(afterZero.data[0].currentQuantity, 510);
+
+  // Positive mortality inspection reduces stock and links a mortality record.
+  const positiveInspection = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    inspectedAt: "2026-06-04T07:00:00.000Z",
+    mortalityCount: 10
+  });
+  assert.equal(positiveInspection.status, 201, JSON.stringify(positiveInspection.data));
+  assert.equal(positiveInspection.data.mortalities.length, 1);
+  assert.equal(positiveInspection.data.mortalities[0].inspectionId, positiveInspection.data.id);
+
+  const afterPositive = await manager.json("GET", `/api/aquaculture/cohorts?cycleId=${cycle.data.id}`);
+  assert.equal(afterPositive.data[0].currentQuantity, 500);
+
+  const missingCount = await manager.json("POST", "/api/aquaculture/inspections", {
+    unitId: unit.data.id,
+    cohortId: cohort.data.id,
+    inspectedAt: "2026-06-04T08:00:00.000Z"
+  });
+  assert.equal(missingCount.status, 400, "a missing mortality count must not be read as zero");
+
+  // Separate feeding events with explicit units.
+  const morning = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    fedAt: "2026-06-05T07:00:00.000Z",
+    feedType: "Grower pellets",
+    quantity: 2,
+    quantityUnit: "kg",
+    status: "FED",
+    idempotencyKey: "feeding-key-001"
+  });
+  assert.equal(morning.status, 201, JSON.stringify(morning.data));
+  const feedingReplay = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    fedAt: "2026-06-05T07:00:00.000Z", feedType: "Grower pellets",
+    quantity: 2, quantityUnit: "kg", status: "FED", idempotencyKey: "feeding-key-001"
+  });
+  assert.equal(feedingReplay.status, 201);
+  assert.equal(feedingReplay.data.id, morning.data.id);
+  const feedingConflict = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    fedAt: "2026-06-05T07:00:00.000Z", feedType: "Grower pellets",
+    quantity: 3, quantityUnit: "kg", status: "FED", idempotencyKey: "feeding-key-001"
+  });
+  assert.equal(feedingConflict.status, 409, "a reused feeding key with changed quantity must conflict");
+  const evening = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    fedAt: "2026-06-05T17:00:00.000Z",
+    feedType: "Grower pellets",
+    quantity: 1.5,
+    quantityUnit: "kg",
+    status: "PARTIAL",
+    reason: "Fish stopped feeding"
+  });
+  assert.equal(evening.status, 201);
+  const notFed = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    fedAt: "2026-06-06T07:00:00.000Z",
+    feedType: "Grower pellets",
+    quantity: 0,
+    quantityUnit: "kg",
+    status: "NOT_FED",
+    reason: "Pump failure"
+  });
+  assert.equal(notFed.status, 201, JSON.stringify(notFed.data));
+
+  const notFedWithoutReason = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id,
+    cohortId: cohort.data.id,
+    fedAt: "2026-06-06T17:00:00.000Z",
+    feedType: "Grower pellets",
+    quantity: 0,
+    quantityUnit: "kg",
+    status: "NOT_FED"
+  });
+  assert.equal(notFedWithoutReason.status, 400);
+
+  const fedZero = await manager.json("POST", "/api/aquaculture/feeding", {
+    unitId: unit.data.id,
+    cohortId: cohort.data.id,
+    fedAt: "2026-06-07T07:00:00.000Z",
+    feedType: "Grower pellets",
+    quantity: 0,
+    quantityUnit: "kg",
+    status: "FED"
+  });
+  assert.equal(fedZero.status, 400);
+
+  const feedingHistory = await manager.json("GET", `/api/aquaculture/feeding?cohortId=${cohort.data.id}`);
+  assert.equal(feedingHistory.status, 200);
+  assert.equal(feedingHistory.data.events.length, 3, "each feeding event stays separate");
+  const june5 = feedingHistory.data.dailyTotals.find((row) => row.date === "2026-06-05" && row.unit === "kg");
+  assert.ok(june5, "daily totals must be derived from the events");
+  assert.equal(june5.quantity, 3.5);
+
+  // Cohort-linked incident with protected evidence.
+  const incident = await manager.json("POST", "/api/aquaculture/incidents", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    type: "DISEASE",
+    startedAt: "2026-06-08T09:00:00.000Z",
+    description: "White lesions on several fish"
+  });
+  assert.equal(incident.status, 201, JSON.stringify(incident.data));
+  assert.equal(incident.data.cohortId, cohort.data.id);
+
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64"
+  );
+  const form = new FormData();
+  form.append("file", new Blob([png], { type: "image/png" }), "lesion.png");
+  const evidenceResponse = await manager.request(`/api/aquaculture/incidents/${incident.data.id}/evidence`, {
+    method: "POST",
+    body: form
+  });
+  const evidenceBody = await evidenceResponse.text();
+  assert.equal(evidenceResponse.status, 201, evidenceBody);
+  const withEvidence = JSON.parse(evidenceBody);
+  assert.equal(withEvidence.evidence.length, 1);
+  const mediaId = withEvidence.evidence[0].id;
+
+  const managerMedia = await manager.request(`/api/media/${mediaId}`);
+  assert.equal(managerMedia.status, 200);
+  const anonymousMedia = await createCookieClient(BASE).request(`/api/media/${mediaId}`);
+  assert.equal(anonymousMedia.status, 401, "anonymous evidence retrieval must fail");
+
+  const outsider = await admin.json("POST", "/api/users", {
+    name: "Evidence Outsider",
+    email: "evidence-outsider@test.local",
+    password: "evidence-outsider-password-123",
+    role: "OPERATIONS_MANAGER",
+    divisionIds: [division("RAB").id]
+  });
+  assert.equal(outsider.status, 201, JSON.stringify(outsider.data));
+  const outsiderClient = createCookieClient(BASE);
+  assert.equal((await outsiderClient.signIn("evidence-outsider@test.local", "evidence-outsider-password-123")).authenticated, true);
+  const outsiderMedia = await outsiderClient.request(`/api/media/${mediaId}`);
+  assert.equal(outsiderMedia.status, 403, "evidence must respect division access");
+
+  // Resolve the incident; evidence remains linked.
+  const resolved = await manager.json("PATCH", `/api/aquaculture/incidents/${incident.data.id}`, {
+    status: "RESOLVED",
+    resolutionNotes: "Salt bath applied and lesions cleaned"
+  });
+  assert.equal(resolved.status, 200);
+  const resolvedDetail = await manager.json("GET", `/api/aquaculture/incidents/${incident.data.id}`);
+  assert.equal(resolvedDetail.status, 200);
+  assert.equal(resolvedDetail.data.status, "RESOLVED");
+  assert.equal(resolvedDetail.data.evidence.length, 1, "evidence must remain after resolution");
+
+  // Treatment with explicit units, linked to the incident.
+  const treatment = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    incidentId: incident.data.id,
+    name: "Oxytetracycline bath",
+    activeIngredient: "Oxytetracycline",
+    doseAmount: 5,
+    doseUnit: "g",
+    concentration: 50,
+    concentrationUnit: "mg/L",
+    applicationMethod: "Bath",
+    startedAt: "2026-06-08T10:00:00.000Z",
+    endedAt: "2026-06-08T12:00:00.000Z",
+    withdrawalDays: 21,
+    reason: "Bacterial lesions",
+    idempotencyKey: "treatment-key-001"
+  });
+  assert.equal(treatment.status, 201, JSON.stringify(treatment.data));
+  const treatmentReplay = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    incidentId: incident.data.id, name: "Oxytetracycline bath",
+    activeIngredient: "Oxytetracycline", doseAmount: 5, doseUnit: "g",
+    concentration: 50, concentrationUnit: "mg/L", applicationMethod: "Bath",
+    startedAt: "2026-06-08T10:00:00.000Z", endedAt: "2026-06-08T12:00:00.000Z",
+    withdrawalDays: 21, reason: "Bacterial lesions", idempotencyKey: "treatment-key-001"
+  });
+  assert.equal(treatmentReplay.status, 201);
+  assert.equal(treatmentReplay.data.id, treatment.data.id);
+  const treatmentConflict = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id, cycleId: cycle.data.id, cohortId: cohort.data.id,
+    incidentId: incident.data.id, name: "Oxytetracycline bath",
+    activeIngredient: "Oxytetracycline", doseAmount: 6, doseUnit: "g",
+    concentration: 50, concentrationUnit: "mg/L", applicationMethod: "Bath",
+    startedAt: "2026-06-08T10:00:00.000Z", endedAt: "2026-06-08T12:00:00.000Z",
+    withdrawalDays: 21, reason: "Bacterial lesions", idempotencyKey: "treatment-key-001"
+  });
+  assert.equal(treatmentConflict.status, 409, "a reused treatment key with changed dose must conflict");
+  assert.equal(treatment.data.incidentId, incident.data.id);
+  assert.equal(Number(treatment.data.doseAmount), 5);
+  assert.equal(treatment.data.doseUnit, "g");
+
+  const sparseTreatment = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id,
+    cohortId: cohort.data.id,
+    name: "Salt dip",
+    startedAt: "2026-06-09T10:00:00.000Z",
+    reason: "Routine handling"
+  });
+  assert.equal(sparseTreatment.status, 201);
+  assert.equal(sparseTreatment.data.activeIngredient, null);
+  assert.equal(sparseTreatment.data.doseAmount, null);
+  assert.equal(sparseTreatment.data.withdrawalDays, null);
+
+  const badDose = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id,
+    name: "Dose without unit",
+    doseAmount: 5,
+    startedAt: "2026-06-09T10:00:00.000Z",
+    reason: "Invalid"
+  });
+  assert.equal(badDose.status, 400);
+
+  const badRange = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id,
+    name: "Bad range",
+    startedAt: "2026-06-10T10:00:00.000Z",
+    endedAt: "2026-06-09T10:00:00.000Z",
+    reason: "Invalid"
+  });
+  assert.equal(badRange.status, 400);
+
+  // Cross-unit incident association is rejected.
+  const otherUnit = await manager.json("POST", "/api/aquaculture/units", {
+    divisionId: aquaculture.id,
+    name: "Other Pond K",
+    type: "POND"
+  });
+  assert.equal(otherUnit.status, 201, JSON.stringify(otherUnit.data));
+  const otherIncident = await manager.json("POST", "/api/aquaculture/incidents", {
+    unitId: otherUnit.data.id,
+    type: "POWER_OUTAGE",
+    startedAt: "2026-06-09T09:00:00.000Z",
+    description: "Power failed on another unit"
+  });
+  assert.equal(otherIncident.status, 201, JSON.stringify(otherIncident.data));
+  const crossUnit = await manager.json("POST", "/api/aquaculture/treatments", {
+    unitId: unit.data.id,
+    incidentId: otherIncident.data.id,
+    name: "Cross unit",
+    startedAt: "2026-06-09T10:00:00.000Z",
+    reason: "Invalid"
+  });
+  assert.equal(crossUnit.status, 400);
+
+  // Unauthorized mutation.
+  const marketing = await admin.json("POST", "/api/users", {
+    name: "Aqua Marketing",
+    email: "aqua-marketing@test.local",
+    password: "aqua-marketing-password-123",
+    role: "MARKETING",
+    divisionIds: [aquaculture.id]
+  });
+  assert.equal(marketing.status, 201, JSON.stringify(marketing.data));
+  const marketingClient = createCookieClient(BASE);
+  assert.equal((await marketingClient.signIn("aqua-marketing@test.local", "aqua-marketing-password-123")).authenticated, true);
+  const marketingRecount = await marketingClient.json("POST", "/api/aquaculture/recounts", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    resultingQuantity: 400,
+    method: "VERIFIED_COUNT",
+    recountedAt: "2026-06-10T08:00:00.000Z"
+  });
+  assert.equal(marketingRecount.status, 403);
+
+  // Failed evidence upload leaves no orphan media.
+  const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  let mediaBefore;
+  try {
+    mediaBefore = await prisma.media.count();
+  } finally {
+    await prisma.$disconnect();
+  }
+  const orphanForm = new FormData();
+  orphanForm.append("file", new Blob([png], { type: "image/png" }), "orphan.png");
+  const orphanResponse = await manager.request("/api/aquaculture/incidents/does-not-exist/evidence", {
+    method: "POST",
+    body: orphanForm
+  });
+  assert.equal(orphanResponse.status, 404);
+  const prismaCheck = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  try {
+    assert.equal(await prismaCheck.media.count(), mediaBefore, "a failed association must not leave an orphan upload");
+  } finally {
+    await prismaCheck.$disconnect();
+  }
+
+  // Operational history remains available.
+  const inspections = await manager.json("GET", `/api/aquaculture/inspections?cohortId=${cohort.data.id}`);
+  assert.equal(inspections.status, 200);
+  assert.equal(inspections.data.length, 2);
+  const treatments = await manager.json("GET", `/api/aquaculture/treatments?cohortId=${cohort.data.id}`);
+  assert.equal(treatments.status, 200);
+  assert.equal(treatments.data.length, 2);
+  const finalCohort = await manager.json("GET", `/api/aquaculture/cohorts?cycleId=${cycle.data.id}`);
+  assert.equal(finalCohort.data[0].quantity, 500, "the original stocked quantity must stay unchanged");
+  assert.equal(finalCohort.data[0].currentQuantity, 500);
+
+  // Observation cohort linkage persists.
+  const observation = await manager.json("POST", "/api/aquaculture/observations", {
+    unitId: unit.data.id,
+    cycleId: cycle.data.id,
+    cohortId: cohort.data.id,
+    kind: "PUMP_CHECK",
+    observedAt: "2026-06-10T07:00:00.000Z",
+    pumpRunning: false,
+    powerAvailable: true
+  });
+  assert.equal(observation.status, 201, JSON.stringify(observation.data));
+  assert.equal(observation.data.cohortId, cohort.data.id);
+  assert.equal(observation.data.pumpRunning, false);
+  assert.equal(observation.data.powerAvailable, true);
+});
