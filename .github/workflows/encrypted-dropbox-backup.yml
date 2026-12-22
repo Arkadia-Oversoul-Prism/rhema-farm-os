@@ -63,16 +63,27 @@ jobs:
             https://api.dropbox.com/oauth2/token)"
           access_token="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<< "$token_response")"
           unset token_response
-          curl --fail --silent --show-error \
+          folder_response="$(curl --silent --show-error --write-out $'\\n%{http_code}' \
             -X POST https://api.dropboxapi.com/2/files/create_folder_v2 \
             --header "Authorization: Bearer $access_token" \
             --header "Content-Type: application/json" \
-            --data '{"path":"/RhemaFarmOSBackups","autorename":false}' >/dev/null || true
+            --data '{"path":"/RhemaFarmOSBackups","autorename":false}')"
+          folder_status="${folder_response##*$'\\n'}"
+          folder_body="${folder_response%$'\\n'*}"
+          if [[ "$folder_status" == "200" ]]; then
+            echo "Dropbox backup folder created."
+          elif [[ "$folder_status" == "409" ]] && python3 -c 'import json,sys; e=json.load(sys.stdin).get("error_summary",""); sys.exit(0 if e.startswith("path/conflict/folder") else 1)' <<< "$folder_body"; then
+            echo "Dropbox backup folder already exists."
+          else
+            echo "::error::Dropbox backup folder setup failed (HTTP $folder_status)."
+            exit 1
+          fi
+          unset folder_response folder_body
           curl --fail --silent --show-error \
             -X POST https://content.dropboxapi.com/2/files/upload \
             --header "Authorization: Bearer $access_token" \
             --header "Content-Type: application/octet-stream" \
-            --header "Dropbox-API-Arg: {\"path\":\"/RhemaFarmOSBackups/'"$BACKUP_NAME"'\",\"mode\":\"add\",\"autorename\":false,\"mute\":true}" \
+            --header "Dropbox-API-Arg: {\\"path\\":\\"/RhemaFarmOSBackups/'"$BACKUP_NAME"'\\",\\"mode\\":\\"add\\",\\"autorename\\":false,\\"mute\\":true}" \
             --data-binary "@$BACKUP_FILE" >/dev/null
           unset access_token
           echo "Encrypted PostgreSQL backup uploaded successfully."
