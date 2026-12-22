@@ -33,10 +33,15 @@ jobs:
               exit 1
             fi
           done
-      - name: Install PostgreSQL client and age
+      - name: Install PostgreSQL client, age, and post-quantum recipient support
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y postgresql-client age
+          sudo apt-get install -y postgresql-client age golang-go
+          GOBIN=/usr/local/bin go install filippo.io/age/extra/age-plugin-pq@v1.3.2
+          command -v age
+          command -v age-plugin-pq
       - name: Create and encrypt database backup
         shell: bash
         run: |
