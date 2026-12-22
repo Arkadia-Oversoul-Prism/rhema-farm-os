@@ -63,11 +63,10 @@ jobs:
             https://api.dropbox.com/oauth2/token)"
           access_token="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<< "$token_response")"
           unset token_response
-          folder_response="$(curl --silent --show-error --write-out '%{http_code}' \\
+          folder_response="$(curl --silent --show-error --write-out '%{http_code}' \
             -X POST https://api.dropboxapi.com/2/files/create_folder_v2 \
             --header "Authorization: Bearer $access_token" \
             --header "Content-Type: application/json" \
-          dropbox_arg="$(python3 -c 'import json,os; print(json.dumps({"path":"/RhemaFarmOSBackups/"+os.environ["BACKUP_NAME"],"mode":"add","autorename":False,"mute":True},separators=(",",":")))' )"
             --data '{"path":"/RhemaFarmOSBackups","autorename":false}')"
           folder_status="${folder_response: -3}"
           folder_body="${folder_response::-3}"
@@ -80,11 +79,12 @@ jobs:
             exit 1
           fi
           unset folder_response folder_body
+          dropbox_arg="$(python3 -c 'import json,os; print(json.dumps({"path":"/RhemaFarmOSBackups/"+os.environ["BACKUP_NAME"],"mode":"add","autorename":False,"mute":True},separators=(",",":")))' )"
           curl --fail --silent --show-error \
             -X POST https://content.dropboxapi.com/2/files/upload \
             --header "Authorization: Bearer $access_token" \
             --header "Content-Type: application/octet-stream" \
-            --header "Dropbox-API-Arg: $dropbox_arg" \\
+            --header "Dropbox-API-Arg: $dropbox_arg" \
             --data-binary "@$BACKUP_FILE" >/dev/null
-          unset access_token
+          unset access_token dropbox_arg
           echo "Encrypted PostgreSQL backup uploaded successfully."
