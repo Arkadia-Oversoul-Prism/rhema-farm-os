@@ -1,0 +1,78 @@
+name: encrypted-dropbox-backup
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rhema-production-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+      DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+      AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in DATABASE_URL DROPBOX_APP_KEY DROPBOX_APP_SECRET DROPBOX_REFRESH_TOKEN AGE_RECIPIENT; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Required repository secret is missing: $name"
+              exit 1
+            fi
+          done
+      - name: Install PostgreSQL client and age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client age
+      - name: Create and encrypt database backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/rhema-backup"
+          pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges \
+            --file="$RUNNER_TEMP/rhema-backup/database.dump"
+          pg_restore --list "$RUNNER_TEMP/rhema-backup/database.dump" >/dev/null
+          sha256sum "$RUNNER_TEMP/rhema-backup/database.dump" > "$RUNNER_TEMP/rhema-backup/database.dump.sha256"
+          tar -C "$RUNNER_TEMP/rhema-backup" -czf "$RUNNER_TEMP/rhema-backup.tar.gz" .
+          age -r "$AGE_RECIPIENT" -o "$RUNNER_TEMP/rhema-backup.tar.gz.age" "$RUNNER_TEMP/rhema-backup.tar.gz"
+          test -s "$RUNNER_TEMP/rhema-backup.tar.gz.age"
+          echo "BACKUP_FILE=$RUNNER_TEMP/rhema-backup.tar.gz.age" >> "$GITHUB_ENV"
+          echo "BACKUP_NAME=rhema-farm-os-postgres-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.age" >> "$GITHUB_ENV"
+      - name: Upload encrypted archive to Dropbox App Folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          token_response="$(curl --fail --silent --show-error \
+            --user "$DROPBOX_APP_KEY:$DROPBOX_APP_SECRET" \
+            --data-urlencode grant_type=refresh_token \
+            --data-urlencode "refresh_token=$DROPBOX_REFRESH_TOKEN" \
+            https://api.dropbox.com/oauth2/token)"
+          access_token="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<< "$token_response")"
+          unset token_response
+          curl --fail --silent --show-error \
+            -X POST https://api.dropboxapi.com/2/files/create_folder_v2 \
+            --header "Authorization: Bearer $access_token" \
+            --header "Content-Type: application/json" \
+            --data '{"path":"/RhemaFarmOSBackups","autorename":false}' >/dev/null || true
+          curl --fail --silent --show-error \
+            -X POST https://content.dropboxapi.com/2/files/upload \
+            --header "Authorization: Bearer $access_token" \
+            --header "Content-Type: application/octet-stream" \
+            --header "Dropbox-API-Arg: {\"path\":\"/RhemaFarmOSBackups/'"$BACKUP_NAME"'\",\"mode\":\"add\",\"autorename\":false,\"mute\":true}" \
+            --data-binary "@$BACKUP_FILE" >/dev/null
+          unset access_token
+          echo "Encrypted PostgreSQL backup uploaded successfully."
