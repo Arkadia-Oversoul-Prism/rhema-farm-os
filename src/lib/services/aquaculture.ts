@@ -17,6 +17,32 @@ const idempotencyKey = z.string().trim().min(8).max(200).optional();
 
 type Db = Prisma.TransactionClient;
 
+
+/**
+ * An idempotency key identifies one immutable request, not merely one entity.
+ * Replays are accepted only when every persisted business input matches.
+ */
+function assertIdempotencyReplayMatches(
+  existing: Record<string, unknown>,
+  expected: Record<string, unknown>,
+  label: string
+): void {
+  const normalize = (value: unknown): unknown => {
+    if (value === undefined || value === null) return null;
+    if (value instanceof Date) return value.toISOString();
+    if (typeof value === "object" && value !== null && "toNumber" in value &&
+        typeof (value as { toNumber?: unknown }).toNumber === "function") {
+      return (value as { toNumber(): number }).toNumber();
+    }
+    return value;
+  };
+  for (const [field, expectedValue] of Object.entries(expected)) {
+    if (normalize(existing[field]) !== normalize(expectedValue)) {
+      throw new ApiError(409, `That idempotency key was already used for a different ${label} request.`);
+    }
+  }
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 }
@@ -364,9 +390,14 @@ export async function recordCohortRecount(actor: Actor, input: unknown) {
       if (data.idempotencyKey) {
         const existing = await tx.aquacultureCohortRecount.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
         if (existing) {
-          if (existing.cohortId !== cohort.id) {
-            throw new ApiError(409, "That idempotency key was already used for another cohort.");
-          }
+          assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+            cohortId: cohort.id,
+            resultingQuantity: data.resultingQuantity,
+            method: data.method,
+            methodDetails: data.methodDetails ?? null,
+            reason: data.reason ?? null,
+            recountedAt
+          }, "cohort recount");
           return existing;
         }
       }
@@ -420,7 +451,17 @@ export async function recordCohortRecount(actor: Actor, input: unknown) {
   } catch (error) {
     if (data.idempotencyKey && isUniqueViolation(error)) {
       const existing = await prisma.aquacultureCohortRecount.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
-      if (existing) return existing;
+      if (existing) {
+        assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+          cohortId: data.cohortId,
+          resultingQuantity: data.resultingQuantity,
+          method: data.method,
+          methodDetails: data.methodDetails ?? null,
+          reason: data.reason ?? null,
+          recountedAt
+        }, "cohort recount");
+        return existing;
+      }
     }
     throw error;
   }
@@ -454,9 +495,14 @@ export async function recordInspection(actor: Actor, input: unknown) {
           include: { mortalities: true }
         });
         if (existing) {
-          if (existing.unitId !== scope.unit.id) {
-            throw new ApiError(409, "That idempotency key was already used for another inspection.");
-          }
+          assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+            unitId: scope.unit.id,
+            cycleId: scope.cycleId,
+            cohortId: scope.cohort?.id ?? null,
+            inspectedAt,
+            mortalityCount: data.mortalityCount,
+            notes: data.notes ?? null
+          }, "mortality inspection");
           return existing;
         }
       }
@@ -530,7 +576,17 @@ export async function recordInspection(actor: Actor, input: unknown) {
         where: { idempotencyKey: data.idempotencyKey },
         include: { mortalities: true }
       });
-      if (existing) return existing;
+      if (existing) {
+        assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+          unitId: data.unitId,
+          cycleId: data.cycleId ?? null,
+          cohortId: data.cohortId ?? null,
+          inspectedAt,
+          mortalityCount: data.mortalityCount,
+          notes: data.notes ?? null
+        }, "mortality inspection");
+        return existing;
+      }
     }
     throw error;
   }
@@ -574,9 +630,18 @@ export async function recordFeedingEvent(actor: Actor, input: unknown) {
       if (data.idempotencyKey) {
         const existing = await tx.aquacultureFeedingEvent.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
         if (existing) {
-          if (existing.unitId !== scope.unit.id) {
-            throw new ApiError(409, "That idempotency key was already used for another feeding event.");
-          }
+          assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+            unitId: scope.unit.id,
+            cycleId: scope.cycleId,
+            cohortId: scope.cohort?.id ?? null,
+            fedAt,
+            feedType: data.feedType,
+            quantity,
+            quantityUnit: data.quantityUnit,
+            status: data.status,
+            reason: data.reason ?? null,
+            notes: data.notes ?? null
+          }, "feeding event");
           return existing;
         }
       }
@@ -619,7 +684,21 @@ export async function recordFeedingEvent(actor: Actor, input: unknown) {
   } catch (error) {
     if (data.idempotencyKey && isUniqueViolation(error)) {
       const existing = await prisma.aquacultureFeedingEvent.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
-      if (existing) return existing;
+      if (existing) {
+        assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+          unitId: data.unitId,
+          cycleId: data.cycleId ?? null,
+          cohortId: data.cohortId ?? null,
+          fedAt,
+          feedType: data.feedType,
+          quantity,
+          quantityUnit: data.quantityUnit,
+          status: data.status,
+          reason: data.reason ?? null,
+          notes: data.notes ?? null
+        }, "feeding event");
+        return existing;
+      }
     }
     throw error;
   }
@@ -687,9 +766,25 @@ export async function recordTreatment(actor: Actor, input: unknown) {
       if (data.idempotencyKey) {
         const existing = await tx.aquacultureTreatment.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
         if (existing) {
-          if (existing.unitId !== scope.unit.id) {
-            throw new ApiError(409, "That idempotency key was already used for another treatment.");
-          }
+          assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+            unitId: scope.unit.id,
+            cycleId: scope.cycleId,
+            cohortId: scope.cohort?.id ?? null,
+            incidentId: data.incidentId ?? null,
+            name: data.name,
+            activeIngredient: data.activeIngredient ?? null,
+            doseAmount: data.doseAmount ?? null,
+            doseUnit: data.doseUnit ?? null,
+            concentration: data.concentration ?? null,
+            concentrationUnit: data.concentrationUnit ?? null,
+            applicationMethod: data.applicationMethod ?? null,
+            startedAt,
+            endedAt,
+            withdrawalDays: data.withdrawalDays ?? null,
+            withdrawalUntil,
+            reason: data.reason,
+            notes: data.notes ?? null
+          }, "treatment");
           return existing;
         }
       }
@@ -738,7 +833,28 @@ export async function recordTreatment(actor: Actor, input: unknown) {
   } catch (error) {
     if (data.idempotencyKey && isUniqueViolation(error)) {
       const existing = await prisma.aquacultureTreatment.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
-      if (existing) return existing;
+      if (existing) {
+        assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
+          unitId: data.unitId,
+          cycleId: data.cycleId ?? null,
+          cohortId: data.cohortId ?? null,
+          incidentId: data.incidentId ?? null,
+          name: data.name,
+          activeIngredient: data.activeIngredient ?? null,
+          doseAmount: data.doseAmount ?? null,
+          doseUnit: data.doseUnit ?? null,
+          concentration: data.concentration ?? null,
+          concentrationUnit: data.concentrationUnit ?? null,
+          applicationMethod: data.applicationMethod ?? null,
+          startedAt,
+          endedAt,
+          withdrawalDays: data.withdrawalDays ?? null,
+          withdrawalUntil,
+          reason: data.reason,
+          notes: data.notes ?? null
+        }, "treatment");
+        return existing;
+      }
     }
     throw error;
   }
