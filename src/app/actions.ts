@@ -15,6 +15,7 @@ import * as sales from "@/lib/services/sales";
 import * as finance from "@/lib/services/finance";
 import * as assets from "@/lib/services/assets";
 import { createMedia } from "@/lib/services/media";
+import { parseBooleanFlag } from "@/lib/forms";
 
 function text(form: FormData, key: string): string | undefined {
   const value = form.get(key);
@@ -30,8 +31,8 @@ function number(form: FormData, key: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function flag(form: FormData, key: string): boolean {
-  return form.get(key) === "on" || form.get(key) === "true";
+function flag(form: FormData, key: string): boolean | undefined {
+  return parseBooleanFlag(form.get(key));
 }
 
 function message(error: unknown): string {
@@ -321,6 +322,7 @@ export async function addObservationAction(formData: FormData): Promise<never> {
     aqua.recordObservation(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
       kind: text(formData, "kind"),
       observedAt: text(formData, "observedAt") ?? new Date().toISOString(),
       waterTempC: number(formData, "waterTempC"),
@@ -351,6 +353,7 @@ export async function addIncidentAction(formData: FormData): Promise<never> {
     aqua.createIncident(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
       type: text(formData, "type"),
       startedAt: text(formData, "startedAt") ?? new Date().toISOString(),
       description: text(formData, "description")
@@ -364,6 +367,92 @@ export async function resolveIncidentAction(formData: FormData): Promise<never> 
     aqua.updateIncident(actor, text(formData, "id") ?? "", {
       status: text(formData, "status") ?? "RESOLVED",
       resolutionNotes: text(formData, "resolutionNotes")
+    })
+  );
+}
+
+export async function addIncidentEvidenceAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const file = formData.get("file");
+  return submit("/operations/aquaculture", () =>
+    aqua.recordIncidentEvidence(actor, text(formData, "id") ?? "", file instanceof File ? file : null)
+  );
+}
+
+export async function addRecountAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  return submit("/operations/aquaculture", () =>
+    aqua.recordCohortRecount(actor, {
+      unitId: text(formData, "unitId"),
+      cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
+      resultingQuantity: number(formData, "resultingQuantity"),
+      method: text(formData, "method"),
+      methodDetails: text(formData, "methodDetails"),
+      reason: text(formData, "reason"),
+      recountedAt: text(formData, "recountedAt") ?? new Date().toISOString(),
+      expectedPreviousQuantity: number(formData, "expectedPreviousQuantity"),
+      idempotencyKey: text(formData, "idempotencyKey")
+    })
+  );
+}
+
+export async function addInspectionAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  return submit("/operations/aquaculture", () =>
+    aqua.recordInspection(actor, {
+      unitId: text(formData, "unitId"),
+      cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
+      inspectedAt: text(formData, "inspectedAt") ?? new Date().toISOString(),
+      mortalityCount: number(formData, "mortalityCount"),
+      notes: text(formData, "notes"),
+      idempotencyKey: text(formData, "idempotencyKey")
+    })
+  );
+}
+
+export async function addFeedingAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  return submit("/operations/aquaculture", () =>
+    aqua.recordFeedingEvent(actor, {
+      unitId: text(formData, "unitId"),
+      cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
+      fedAt: text(formData, "fedAt") ?? new Date().toISOString(),
+      feedType: text(formData, "feedType"),
+      quantity: number(formData, "quantity"),
+      quantityUnit: text(formData, "quantityUnit"),
+      status: text(formData, "status"),
+      reason: text(formData, "reason"),
+      notes: text(formData, "notes"),
+      idempotencyKey: text(formData, "idempotencyKey")
+    })
+  );
+}
+
+export async function addTreatmentAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  return submit("/operations/aquaculture", () =>
+    aqua.recordTreatment(actor, {
+      unitId: text(formData, "unitId"),
+      cycleId: text(formData, "cycleId"),
+      cohortId: text(formData, "cohortId"),
+      incidentId: text(formData, "incidentId"),
+      name: text(formData, "name"),
+      activeIngredient: text(formData, "activeIngredient"),
+      doseAmount: number(formData, "doseAmount"),
+      doseUnit: text(formData, "doseUnit"),
+      concentration: number(formData, "concentration"),
+      concentrationUnit: text(formData, "concentrationUnit"),
+      applicationMethod: text(formData, "applicationMethod"),
+      startedAt: text(formData, "startedAt") ?? new Date().toISOString(),
+      endedAt: text(formData, "endedAt"),
+      withdrawalDays: number(formData, "withdrawalDays"),
+      withdrawalUntil: text(formData, "withdrawalUntil"),
+      reason: text(formData, "reason"),
+      notes: text(formData, "notes"),
+      idempotencyKey: text(formData, "idempotencyKey")
     })
   );
 }

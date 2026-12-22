@@ -119,6 +119,17 @@ enum IncidentStatus {
   RESOLVED
 }
 
+enum RecountMethod {
+  VERIFIED_COUNT
+  ESTIMATED_COUNT
+}
+
+enum FeedingStatus {
+  FED
+  PARTIAL
+  NOT_FED
+}
+
 enum StockMovementKind {
   INGREDIENT_IN
   INGREDIENT_OUT
@@ -339,6 +350,7 @@ model Media {
   createdAt   DateTime      @default(now())
   dailyReports DailyReport[]
   transactions Transaction[]
+  incidents   AquacultureIncident[]
 
   @@index([divisionId])
 }
@@ -497,6 +509,9 @@ model AquacultureUnit {
   cycles     AquacultureCycle[]
   observations AquacultureObservation[]
   incidents  AquacultureIncident[]
+  inspections AquacultureInspection[]
+  feedingEvents AquacultureFeedingEvent[]
+  treatments AquacultureTreatment[]
 
   @@unique([divisionId, name])
 }
@@ -517,6 +532,9 @@ model AquacultureCycle {
   cohorts       FishCohort[]
   observations  AquacultureObservation[]
   incidents     AquacultureIncident[]
+  inspections   AquacultureInspection[]
+  feedingEvents AquacultureFeedingEvent[]
+  treatments    AquacultureTreatment[]
 }
 
 model FishCohort {
@@ -534,6 +552,11 @@ model FishCohort {
   mortality       MortalityRecord[]
   observations    AquacultureObservation[]
   orderItems      OrderItem[]
+  recounts        AquacultureCohortRecount[]
+  inspections     AquacultureInspection[]
+  feedingEvents   AquacultureFeedingEvent[]
+  treatments      AquacultureTreatment[]
+  incidents       AquacultureIncident[]
 
   @@unique([cycleId, label])
 }
@@ -542,11 +565,16 @@ model MortalityRecord {
   id          String     @id @default(cuid())
   cohortId    String
   cohort      FishCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  inspectionId String?
+  inspection  AquacultureInspection? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
   quantity    Int
   occurredAt  DateTime
   cause       String?
   recordedById String
   createdAt   DateTime   @default(now())
+
+  @@index([cohortId, occurredAt])
+  @@index([inspectionId])
 }
 
 model AquacultureObservation {
@@ -577,6 +605,8 @@ model AquacultureIncident {
   unit            AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
   cycleId         String?
   cycle           AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId        String?
+  cohort          FishCohort?    @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   type            IncidentType
   startedAt       DateTime
   description     String
@@ -586,8 +616,104 @@ model AquacultureIncident {
   reportedById    String
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
+  evidence        Media[]
+  treatments      AquacultureTreatment[]
 
   @@index([unitId, status])
+  @@index([cohortId, startedAt])
+}
+
+model AquacultureCohortRecount {
+  id                String        @id @default(cuid())
+  cohortId          String
+  cohort            FishCohort    @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  previousQuantity  Int
+  resultingQuantity Int
+  difference        Int
+  method            RecountMethod
+  methodDetails     String?
+  reason            String?
+  recountedAt       DateTime
+  recordedById      String
+  idempotencyKey    String?       @unique
+  createdAt         DateTime      @default(now())
+
+  @@index([cohortId, recountedAt])
+}
+
+model AquacultureInspection {
+  id             String           @id @default(cuid())
+  unitId         String
+  unit           AquacultureUnit  @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId        String?
+  cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId       String?
+  cohort         FishCohort?      @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  inspectedAt    DateTime
+  mortalityCount Int
+  notes          String?
+  recordedById   String
+  idempotencyKey String?          @unique
+  createdAt      DateTime         @default(now())
+  mortalities    MortalityRecord[]
+
+  @@index([unitId, inspectedAt])
+  @@index([cohortId, inspectedAt])
+}
+
+model AquacultureFeedingEvent {
+  id             String           @id @default(cuid())
+  unitId         String
+  unit           AquacultureUnit  @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId        String?
+  cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId       String?
+  cohort         FishCohort?      @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  fedAt          DateTime
+  feedType       String
+  quantity       Decimal          @db.Decimal(12, 3)
+  quantityUnit   String
+  status         FeedingStatus
+  reason         String?
+  notes          String?
+  recordedById   String
+  idempotencyKey String?          @unique
+  createdAt      DateTime         @default(now())
+
+  @@index([unitId, fedAt])
+  @@index([cohortId, fedAt])
+}
+
+model AquacultureTreatment {
+  id                String             @id @default(cuid())
+  unitId            String
+  unit              AquacultureUnit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId           String?
+  cycle             AquacultureCycle?  @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId          String?
+  cohort            FishCohort?        @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  incidentId        String?
+  incident          AquacultureIncident? @relation(fields: [incidentId], references: [id], onDelete: SetNull)
+  name              String
+  activeIngredient  String?
+  doseAmount        Decimal?           @db.Decimal(12, 3)
+  doseUnit          String?
+  concentration     Decimal?           @db.Decimal(12, 3)
+  concentrationUnit String?
+  applicationMethod String?
+  startedAt         DateTime
+  endedAt           DateTime?
+  withdrawalDays    Int?
+  withdrawalUntil   DateTime?
+  reason            String
+  notes             String?
+  recordedById      String
+  idempotencyKey    String?            @unique
+  createdAt         DateTime           @default(now())
+
+  @@index([unitId, startedAt])
+  @@index([cohortId, startedAt])
+  @@index([incidentId])
 }
 
 model Supplier {
