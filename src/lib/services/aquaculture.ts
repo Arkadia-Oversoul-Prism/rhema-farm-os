@@ -579,7 +579,7 @@ export async function recordInspection(actor: Actor, input: unknown) {
       if (existing) {
         assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
           unitId: data.unitId,
-          cycleId: data.cycleId ?? null,
+          cycleId: data.cycleId ?? (data.cohortId ? existing.cycleId : null),
           cohortId: data.cohortId ?? null,
           inspectedAt,
           mortalityCount: data.mortalityCount,
@@ -687,7 +687,7 @@ export async function recordFeedingEvent(actor: Actor, input: unknown) {
       if (existing) {
         assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
           unitId: data.unitId,
-          cycleId: data.cycleId ?? null,
+          cycleId: data.cycleId ?? (data.cohortId ? existing.cycleId : null),
           cohortId: data.cohortId ?? null,
           fedAt,
           feedType: data.feedType,
@@ -836,7 +836,7 @@ export async function recordTreatment(actor: Actor, input: unknown) {
       if (existing) {
         assertIdempotencyReplayMatches(existing as unknown as Record<string, unknown>, {
           unitId: data.unitId,
-          cycleId: data.cycleId ?? null,
+          cycleId: data.cycleId ?? (data.cohortId ? existing.cycleId : null),
           cohortId: data.cohortId ?? null,
           incidentId: data.incidentId ?? null,
           name: data.name,
