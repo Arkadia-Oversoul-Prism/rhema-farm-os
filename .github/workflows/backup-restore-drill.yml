@@ -38,6 +38,9 @@ jobs:
       DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
       BACKUP_AGE_IDENTITY: ${{ secrets.BACKUP_AGE_IDENTITY }}
       AGE_IDENTITY: ${{ secrets.AGE_IDENTITY }}
+      AGE_PRIVATE_KEY: ${{ secrets.AGE_PRIVATE_KEY }}
+      BACKUP_AGE_PRIVATE_KEY: ${{ secrets.BACKUP_AGE_PRIVATE_KEY }}
+      BACKUP_AGE_KEY: ${{ secrets.BACKUP_AGE_KEY }}
       BACKUP_NAME: ${{ inputs.backup_name || 'rhema-farm-os-postgres-20261224T220523Z.tar.gz.age' }}
       PGPASSWORD: restore
       TARGET_URL: postgresql://restore:restore@127.0.0.1:5432/restore_test
@@ -94,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          identity_value="${BACKUP_AGE_IDENTITY:-${AGE_IDENTITY:-}}"
+          identity_value="${BACKUP_AGE_IDENTITY:-${AGE_IDENTITY:-${AGE_PRIVATE_KEY:-${BACKUP_AGE_PRIVATE_KEY:-${BACKUP_AGE_KEY:-}}}}}"
           if [ -z "$identity_value" ]; then
             echo "::error::Backup object downloaded, but no age identity secret is configured; decryption/restore cannot proceed."
             exit 1
