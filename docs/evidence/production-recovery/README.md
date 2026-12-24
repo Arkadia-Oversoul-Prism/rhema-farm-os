@@ -10,6 +10,7 @@ Decision: **production migration BLOCKED on backup restore verification; live Ne
 | `PRODUCTION_ERROR_AUDIT.md` | Auth.js `MissingSecret`, Prisma `cohortId`, archive API attribution |
 | `BACKUP_AND_RECOVERY.md` | Latest encrypted backup evidence, restore options, failure scenarios, prerequisites |
 | `BACKUP_VERIFICATION_AND_NEON_PREFLIGHT.md` | Fresh backup retrieval, live Neon identity/ledger/privileges, restore-drill blocker |
+| `MIGRATION_CREDENTIAL_SEPARATION.md` | Live role inventory, runtime/migration/backup separation design, disposable command validation, Neon PITR status |
 | `PRODUCTION_EXECUTION_PLAN.md` | Exact preflight, migration, post-check, stop, and recovery commands |
 | `ARCHIVE_IMPORT_SAFETY.md` | Package validation, provenance, redaction, duplicate and audit safeguards |
 | `FINAL_RELEASE_READINESS.md` | PASS/FAIL/BLOCKED matrix and release boundary |

@@ -106,6 +106,31 @@ owner_membership|MortalityRecord|rhema_migrator|t
   assume the owner role for DDL.
 - `public` is owned by `pg_database_owner`.
 
+### Role inventory (run `51677370231`)
+
+A follow-up read-only preflight added role and activity inspection:
+
+```text
+role_inventory|rhema_app|f|f|f|t
+role_inventory|rhema_backup|f|f|f|t
+role_inventory|rhema_migrator|f|f|f|t
+role_inventory|rhema_prod|f|t|t|t
+membership|rhema_prod|neon_superuser
+membership|rhema_prod|rhema_app
+membership|rhema_prod|rhema_backup
+membership|rhema_prod|rhema_migrator
+activity|rhema_prod|psql|active|1
+app_role_privileges|t|t|f|t|t|t|t
+backup_role_privileges|t|t|f
+migration_role_privileges|t|t|t|t|t
+```
+
+`rhema_app` has no DDL; `rhema_backup` is SELECT-only; `rhema_migrator` owns
+the tables and has schema CREATE. `rhema_prod` is over-privileged. No Vercel
+application connection was observed, so the runtime identity remains
+unconfirmed. The separation design and disposable command validation are in
+`MIGRATION_CREDENTIAL_SEPARATION.md`.
+
 `MIGRATION_DATABASE_URL` is **not configured** in repository Actions secrets.
 The existing `db:deploy` script requires it. A production deploy command must
 either provide `MIGRATION_DATABASE_URL` or use `PRODUCTION_DATABASE_URL`
@@ -138,6 +163,8 @@ Still blocked:
 - The disposable restore target has not been populated or queried.
 - No Neon restore point/PITR evidence has been obtained.
 - `MIGRATION_DATABASE_URL` is not configured for the existing deploy script.
+- The Vercel runtime identity is not confirmed; the disposable migration-role
+  design is validated, but production separation is not applied.
 
 No production migration is authorized by this evidence. The next action is to
 supply the protected age identity (or perform the restore drill locally with it)

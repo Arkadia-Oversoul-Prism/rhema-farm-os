@@ -1,7 +1,7 @@
 # Final release readiness
 
 Audit timestamp: 2026-12-24T22:12:00Z
-Decision: **PRODUCTION MIGRATION IS NOT SAFE TO AUTHORIZE YET — BLOCKED ON RESTORE VERIFICATION**
+Decision: **PRODUCTION MIGRATION IS NOT SAFE TO AUTHORIZE YET — BLOCKED ON RESTORE VERIFICATION AND ROLE SEPARATION**
 
 ## 1. Acceptance matrix
 
@@ -17,16 +17,21 @@ Decision: **PRODUCTION MIGRATION IS NOT SAFE TO AUTHORIZE YET — BLOCKED ON RES
 | 8 | Proposed production commands exact and reviewed | **PASS** | See `PRODUCTION_EXECUTION_PLAN.md`; no production command was run. |
 | 9 | Archive import safeguards verified | **PASS (with residual risk)** | Checksum, required 13 files, 19-column/79-record checks, source locators/hash, redaction, duplicate overlap rejection, serializable transactions, audit, ADMIN approval/execution, `ops:read` archive access, no promotion/operational writes. Residual risk: source-row hash is computed over the original row, including redacted fields. |
 | 10 | No production mutations occurred | **PASS** | No production SQL, migration, import, deployment, env change, or merge was executed. |
+| 11 | Runtime and migration role separation established | **BLOCKED (design only)** | Live roles exist: `rhema_app` has no DDL, `rhema_backup` is SELECT-only, `rhema_migrator` owns tables and has schema CREATE; `rhema_prod` is over-privileged and is a member of all three. Vercel runtime identity is not observed and `MIGRATION_DATABASE_URL` is absent. Disposable drill validated the migration command; see `MIGRATION_CREDENTIAL_SEPARATION.md`. |
 
 ## 2. Overall decision
 
-**BLOCKED ON RESTORE VERIFICATION.**
+**BLOCKED ON RESTORE VERIFICATION AND ROLE SEPARATION.**
 
 The live Neon identity, branch, database, migration ledger, table count, and migration-role
 membership are now independently verified. The migration procedure also succeeds on a
-representative disposable baseline. The remaining release blocker is recovery proof: the
-encrypted backup object is retrievable, but it has not been decrypted and restored because
-no age private identity is available in repository secrets or the workspace.
+representative disposable baseline. Two release blockers remain:
+
+1. Recovery proof: the encrypted backup object is retrievable, but it has not been
+   decrypted and restored because no age private identity is available.
+2. Role separation: the required roles exist and the exact migration command works on a
+   disposable database, but the Vercel runtime identity is unconfirmed and
+   `MIGRATION_DATABASE_URL` is absent. See `MIGRATION_CREDENTIAL_SEPARATION.md`.
 
 Do not treat the successful Vercel deployment as a successful production release. The
 application code is ahead of the database by three migrations, and a failed migration must
