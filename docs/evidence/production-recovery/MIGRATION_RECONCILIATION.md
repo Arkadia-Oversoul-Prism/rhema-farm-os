@@ -1,6 +1,6 @@
 # Migration reconciliation
 
-Audit timestamp: 2026-12-24T21:44:01Z
+Audit timestamp: 2026-12-24T22:12:00Z
 Repository base: `d712da0983fbcf88e57458b9152c377129ddd235`
 
 ## 1. Source of truth
@@ -23,17 +23,18 @@ against the Prisma schema was empty.
 
 ## 2. Reconciliation matrix
 
-“Production reported” means the two rows reported by the task owner's direct Neon
-inspection. Live production `_prisma_migrations` access was blocked in this workspace,
-so those cells are not an independent live recheck.
+“Production observed” is now a live read-only check, not a task-owner report. GitHub
+Actions run `51675803823` read `_prisma_migrations` and the live schema with
+`default_transaction_read_only = on`; it confirmed exactly the two rows below and 45
+public tables.
 
 | Migration | In repository | Recorded in production | Schema effects present | Status |
 |---|---|---|---|---|
-| `20261212000000_init` | Yes | Reported yes | Reported yes | APPLIED |
-| `20261212010000_stock_movement_division` | Yes | Reported yes | Reported yes | APPLIED |
-| `20261222021706_aquaculture_cohort_operations` | Yes | Reported no | Reported no; reproduced absent on baseline | **MISSING — BLOCKING** |
-| `20261224194724_historical_reconstruction_import` | Yes | Reported no | Reported no; reproduced absent on baseline | **MISSING — BLOCKING** |
-| `20261224204355_archive_source_locators` | Yes | Reported no | Reported no; reproduced absent on baseline | **MISSING — BLOCKING** |
+| `20261212000000_init` | Yes | Yes, finished | Yes | APPLIED |
+| `20261212010000_stock_movement_division` | Yes | Yes, finished | Yes | APPLIED |
+| `20261222021706_aquaculture_cohort_operations` | Yes | No | Absent live; reproduced absent on baseline | **MISSING — BLOCKING** |
+| `20261224194724_historical_reconstruction_import` | Yes | No | Absent live; reproduced absent on baseline | **MISSING — BLOCKING** |
+| `20261224204355_archive_source_locators` | Yes | No | Absent live; reproduced absent on baseline | **MISSING — BLOCKING** |
 
 No migration name is inferred or invented. The missing set is exactly the three names
 above, in repository timestamp order.
@@ -194,4 +195,5 @@ The missing set is exactly:
 
 Applying them in that order to a disposable two-migration baseline produced the full
 schema, preserved existing records, and passed application E2E tests. Live production
-verification remains blocked by missing Neon/Vercel credentials.
+`_prisma_migrations` and schema verification are complete (run `51675803823`). The
+remaining production blocker is recovery proof, not migration reconciliation.

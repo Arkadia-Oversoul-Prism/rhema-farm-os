@@ -1,7 +1,7 @@
 # Production recovery audit
 
-Audit timestamp: 2026-12-24T21:44:01Z
-Decision: **production migration BLOCKED pending live identity and recovery verification**
+Audit timestamp: 2026-12-24T22:12:00Z
+Decision: **production migration BLOCKED on backup restore verification; live Neon identity and ledger verified**
 
 | Document | Contents |
 |---|---|
@@ -9,6 +9,7 @@ Decision: **production migration BLOCKED pending live identity and recovery veri
 | `MIGRATION_RECONCILIATION.md` | Five-migration repository/production matrix, missing schema, disposable baseline results |
 | `PRODUCTION_ERROR_AUDIT.md` | Auth.js `MissingSecret`, Prisma `cohortId`, archive API attribution |
 | `BACKUP_AND_RECOVERY.md` | Latest encrypted backup evidence, restore options, failure scenarios, prerequisites |
+| `BACKUP_VERIFICATION_AND_NEON_PREFLIGHT.md` | Fresh backup retrieval, live Neon identity/ledger/privileges, restore-drill blocker |
 | `PRODUCTION_EXECUTION_PLAN.md` | Exact preflight, migration, post-check, stop, and recovery commands |
 | `ARCHIVE_IMPORT_SAFETY.md` | Package validation, provenance, redaction, duplicate and audit safeguards |
 | `FINAL_RELEASE_READINESS.md` | PASS/FAIL/BLOCKED matrix and release boundary |

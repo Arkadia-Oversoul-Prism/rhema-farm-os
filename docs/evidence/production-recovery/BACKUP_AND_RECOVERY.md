@@ -1,6 +1,6 @@
 # Backup and recovery readiness
 
-Audit timestamp: 2026-12-24T21:44:01Z
+Audit timestamp: 2026-12-24T22:12:00Z
 
 ## 1. Existing logical backup evidence
 
@@ -34,22 +34,33 @@ age -r "$AGE_RECIPIENT" -o rhema-backup.tar.gz.age rhema-backup.tar.gz
 curl ... content.dropboxapi.com/2/files/upload ...
 ```
 
-The backup is approximately 13 hours old at the audit timestamp. The run proves that a
-custom-format PostgreSQL dump was created, listed, checksummed, encrypted with `age`, and
-uploaded to the configured Dropbox app folder.
+The run proves that a custom-format PostgreSQL dump was created, listed,
+checksummed, encrypted with `age`, and uploaded to the configured Dropbox app folder.
 
-### What is not proven
+### Fresh backup and retrieval
 
-- The Dropbox object was not independently listed or downloaded; there is no Dropbox
-  token in this workspace.
-- The backup workflow's `BACKUP_DATABASE_URL` target was not displayed (GitHub masks
-  secret values). It is the repository's production backup target by workflow intent,
-  but it was not compared to the current Vercel runtime database.
-- No restore of this encrypted production backup into a disposable database was
-  performed. The repository's backup tests (`14/14` passing) validate the local backup
-  and restore scripts, but not this specific Dropbox object.
+A fresh backup was triggered on `main` after the live preflight:
+
+- Run `51675155351`, `workflow_dispatch`, success in 27 seconds
+- Object `rhema-farm-os-postgres-20261224T220523Z.tar.gz.age`
+- Read-only preflight run `51675803823` confirmed `BACKUP_DATABASE_URL` resolves to
+  `rhema_farm_os` / `rhema_prod` / `br-hidden-pine-amipdgav`
+- Restore drill run `51676100696` downloaded the object successfully:
+  - encrypted size `25003` bytes
+  - SHA-256 `edac47dfd33f3d70991123e9ae7099d4ae06e6a693f79e6a876908cdaaecf6d6`
+
+The drill stopped before decryption because neither `BACKUP_AGE_IDENTITY` nor
+`AGE_IDENTITY` is configured in repository secrets. The object exists and is
+retrievable; the private age identity is not available.
+
+### What remains unproven
+
+- The encrypted object has not been decrypted, checksum-verified after
+  decryption, or restored into a disposable PostgreSQL database.
 - No Neon branch restore, PITR window, or restore-point timestamp was available through
   the Neon API (`401` without credentials).
+- The existing `scripts/backup.sh` / `scripts/restore.sh` tests pass (`14/14`), but they
+  validate local fixtures, not this Dropbox object.
 
 ## 2. Recovery options
 
@@ -121,13 +132,22 @@ committed requires explicit migration resolution and recovery.
 
 The following are **not currently established**:
 
-1. A fresh pre-migration backup created after the audit and before DDL.
+1. A tested restore of the fresh logical backup into a disposable database — **BLOCKED
+   on the age private identity**.
 2. An independently verified Neon restore point or restore branch.
-3. A tested restore of the latest logical backup into a disposable database.
-4. Confirmation of the production migration role's DDL/ownership permissions.
-5. Confirmation that the Vercel runtime role remains non-DDL/restricted.
-6. The exact production database identity (`round-mud-13038938` /
-   `br-hidden-pine-amipdgav` / `rhema_farm_os`) confirmed from inside production.
+3. Confirmation that the Vercel runtime role remains non-DDL/restricted; the observed
+   `rhema_prod` role has DDL-capable privileges and migrator membership.
+4. `MIGRATION_DATABASE_URL` for the existing `db:deploy` script, or a reviewed
+   `PRODUCTION_DATABASE_URL` deploy command.
+
+Resolved:
+
+- Fresh pre-migration backup: run `51675155351`.
+- Production database identity: `round-mud-13038938` / `br-hidden-pine-amipdgav` /
+  `rhema_farm_os`.
+- Migration-role DDL/ownership: `rhema_prod` is a member of `rhema_migrator` and can
+  assume ownership; `public` CREATE is granted.
+- Backup object existence/retrieval: downloaded in run `51676100696`.
 
 ## 5. Classification
 

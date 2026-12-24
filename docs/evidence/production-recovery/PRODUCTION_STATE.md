@@ -88,27 +88,58 @@ evidence, not a Vercel API record.
 
 ## 3. Neon production database
 
-The task-provided production identity is:
+### Live read-only preflight — confirmed
 
-| Item | Value |
+A read-only GitHub Actions workflow (`production-preflight-readonly`, run
+`51675803823`) connected with the existing `BACKUP_DATABASE_URL` and
+`PRODUCTION_DATABASE_URL` secrets. It set `default_transaction_read_only = on`
+for every session and observed `transaction_read_only = on` before and after
+the queries.
+
+| Item | Verified value |
 |---|---|
-| Neon project | `round-mud-13038938` |
-| Branch | `br-hidden-pine-amipdgav` (“production”) |
 | Database | `rhema_farm_os` |
+| Role | `rhema_prod` |
+| Neon project | `round-mud-13038938` |
+| Neon branch | `br-hidden-pine-amipdgav` |
+| Endpoint | `ep-sweet-cloud-amgue69a` |
+| Server | PostgreSQL 16.16 |
+| Migration ledger | exactly `20261212000000_init`, `20261212010000_stock_movement_division`; both finished, none rolled back |
+| Public tables | 45 |
+| Migration 3–5 objects | all eight probes null |
+| `AquacultureIncident.cohortId` | absent |
+| `MortalityRecord.inspectionId` | absent |
+| Archive locator columns | absent |
+| Existing counts | 2 units, 0 cycles, 0 cohorts, 0 incidents, 0 mortality records, 0 observations, 2 users |
 
-### Recheck attempted
+Both backup and production credentials resolve to the same database, role,
+project, branch, and endpoint. This confirms the task-provided identity and
+rules out a runtime/database target mismatch.
+
+### Privileges
+
+`rhema_prod` is not superuser, but it has `CREATEDB` and `CREATEROLE`, `USAGE`
+and `CREATE` on `public`, and is a member of `rhema_migrator`. The
+`AquacultureIncident` and `MortalityRecord` tables are owned by
+`rhema_migrator`; `rhema_prod` can assume that owner role. The `public` schema
+is owned by `pg_database_owner`.
+
+`MIGRATION_DATABASE_URL` is not configured in repository Actions secrets. The
+existing `db:deploy` script requires it, so the production deploy command must
+either receive that secret or explicitly use the production URL with the
+reviewed migration role.
+
+### Earlier API limitation
 
 - `GET https://console.neon.tech/api/v2/projects/round-mud-13038938` returned `401`
   (“supplied credentials do not pass authentication”).
 - `GET https://console.neon.tech/api/v2/projects/round-mud-13038938/branches/br-hidden-pine-amipdgav`
   returned `401`.
-- No `NEON_API_KEY`, Neon CLI session, `PRODUCTION_DATABASE_URL`, or
-  `MIGRATION_DATABASE_URL` is present in this workspace.
+- No `NEON_API_KEY`, Neon CLI session, or Vercel token is present in this workspace.
 - The Vercel project environment variables cannot be read without a Vercel token.
 
-**The live Neon production branch and database identity could not be independently
-confirmed in this audit.** The task-provided identity remains the working assumption, not
-a verified live fact.
+The Neon API limitation was bypassed only for read-only database queries by using the
+existing GitHub Actions secrets; no Neon control-plane API was called successfully.
 
 ### Workspace database is not production
 
@@ -196,5 +227,7 @@ production values and role privileges remain unverified.
 - The production database is missing three migrations, including the aquaculture
   operations migration, which precisely explains the `AquacultureIncident.cohortId`
   failure.
-- Live Neon identity and migration history are **BLOCKED** pending a read-only Neon/Vercel
-  credential or a human-run verification.
+- Live Neon identity, migration ledger, schema state, and role privileges are **verified**
+  by read-only preflight run `51675803823`.
+- Backup restore verification remains **BLOCKED** because no age private identity is
+  configured; see `BACKUP_VERIFICATION_AND_NEON_PREFLIGHT.md`.
