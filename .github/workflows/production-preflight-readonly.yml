@@ -1,0 +1,152 @@
+name: production-preflight-readonly
+
+on:
+  push:
+    branches:
+      - chore/prod-preflight-readonly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKUP_DATABASE_URL:-}" ] && [ -z "${PRODUCTION_DATABASE_URL:-}" ]; then
+            echo "::error::Neither BACKUP_DATABASE_URL nor PRODUCTION_DATABASE_URL is configured."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL client
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Read-only database preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          run_probe() {
+            local label="$1"
+            local url="$2"
+            if [ -z "$url" ]; then
+              echo "SKIP $label: credential is not configured."
+              return 0
+            fi
+
+            # psql rejects Prisma-only query parameters such as schema=public.
+            local pgurl
+            pgurl="$(PROBE_URL="$url" node -e '
+              const u = new URL(process.env.PROBE_URL);
+              u.search = "";
+              process.stdout.write(u.toString());
+            ')"
+
+            echo "===== $label ====="
+            PGSSLMODE=require PGCONNECT_TIMEOUT=15 psql "$pgurl" -X -q -v ON_ERROR_STOP=1 -A -t -F '|' <<'SQL'
+SET default_transaction_read_only = on;
+SELECT 'read_only', current_setting('transaction_read_only');
+SELECT 'identity', current_database(), current_user,
+       current_setting('neon.project_id', true),
+       current_setting('neon.branch_id', true),
+       current_setting('neon.endpoint_id', true),
+       current_setting('server_version');
+SELECT 'migration', migration_name,
+       (finished_at IS NOT NULL) AS finished,
+       (rolled_back_at IS NOT NULL) AS rolled_back,
+       (logs IS NOT NULL) AS has_logs
+  FROM _prisma_migrations
+ ORDER BY started_at;
+SELECT 'migration_summary',
+       count(*) AS total,
+       count(*) FILTER (WHERE finished_at IS NULL) AS unfinished,
+       count(*) FILTER (WHERE rolled_back_at IS NOT NULL) AS rolled_back
+  FROM _prisma_migrations;
+SELECT 'public_tables', count(*)
+  FROM pg_tables
+ WHERE schemaname = 'public';
+SELECT 'object',
+       to_regclass('public."HistoricalImportBatch"'),
+       to_regclass('public."HistoricalImportItem"'),
+       to_regclass('public."HistoricalReconstructionRecord"'),
+       to_regclass('public."AquacultureCohortRecount"'),
+       to_regclass('public."AquacultureInspection"'),
+       to_regclass('public."AquacultureFeedingEvent"'),
+       to_regclass('public."AquacultureTreatment"'),
+       to_regclass('public."_AquacultureIncidentToMedia"');
+SELECT 'cohort_column', count(*)
+  FROM information_schema.columns
+ WHERE table_schema = 'public'
+   AND table_name = 'AquacultureIncident'
+   AND column_name = 'cohortId';
+SELECT 'inspection_column', count(*)
+  FROM information_schema.columns
+ WHERE table_schema = 'public'
+   AND table_name = 'MortalityRecord'
+   AND column_name = 'inspectionId';
+SELECT 'locator_columns', count(*)
+  FROM information_schema.columns
+ WHERE table_schema = 'public'
+   AND table_name IN ('HistoricalImportItem', 'HistoricalReconstructionRecord')
+   AND column_name IN ('sourceFile', 'sourceRow', 'sourceLine', 'sourceRowHash');
+SELECT 'privileges',
+       has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage,
+       has_schema_privilege(current_user, 'public', 'CREATE') AS schema_create,
+       has_database_privilege(current_database(), 'CREATE') AS database_create;
+SELECT 'owners', tablename, tableowner
+  FROM pg_tables
+ WHERE schemaname = 'public'
+   AND tablename IN (
+     'AquacultureIncident',
+     'MortalityRecord',
+     'HistoricalImportItem',
+     'HistoricalReconstructionRecord'
+   )
+ ORDER BY tablename;
+SELECT 'sizes', relname,
+       pg_size_pretty(pg_total_relation_size(relid)) AS total_size
+  FROM pg_catalog.pg_statio_user_tables
+ WHERE relname IN (
+     'AquacultureIncident',
+     'MortalityRecord',
+     'AquacultureCohortRecount',
+     'AquacultureInspection',
+     'AquacultureFeedingEvent',
+     'AquacultureTreatment',
+     'HistoricalImportBatch',
+     'HistoricalImportItem',
+     'HistoricalReconstructionRecord'
+   )
+ ORDER BY relname;
+SELECT 'table_counts',
+       (SELECT count(*) FROM "AquacultureUnit") AS units,
+       (SELECT count(*) FROM "AquacultureCycle") AS cycles,
+       (SELECT count(*) FROM "FishCohort") AS cohorts,
+       (SELECT count(*) FROM "AquacultureIncident") AS incidents,
+       (SELECT count(*) FROM "MortalityRecord") AS mortalities,
+       (SELECT count(*) FROM "AquacultureObservation") AS observations,
+       (SELECT count(*) FROM "User") AS users;
+SELECT 'archive_counts',
+       (SELECT count(*) FROM "HistoricalImportBatch") AS batches,
+       (SELECT count(*) FROM "HistoricalImportItem") AS items,
+       (SELECT count(*) FROM "HistoricalReconstructionRecord") AS records;
+SELECT 'read_only_after', current_setting('transaction_read_only');
+SQL
+          }
+
+          probe_failed=0
+          run_probe "BACKUP_DATABASE_URL" "${BACKUP_DATABASE_URL:-}" || probe_failed=1
+          run_probe "PRODUCTION_DATABASE_URL" "${PRODUCTION_DATABASE_URL:-}" || probe_failed=1
+          exit "$probe_failed"
