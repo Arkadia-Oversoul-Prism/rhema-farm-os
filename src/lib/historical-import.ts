@@ -94,10 +94,13 @@ export const RECON_DATASETS = [
 export const RECON_REFERENCE_FILES = [
   "RECON_10_reconciliation_register.csv",
   "RECON_11_relationship_map.csv",
-  "RECON_12_data_dictionary.csv"
+  "RECON_12_data_dictionary.csv",
+  "PHASE2_REPORT.md"
 ] as const;
 
-export const RECON_OPTIONAL_FILES = ["RECON_IMPORT_SAFETY_MAP.csv", "PHASE2_REPORT.md"] as const;
+export const RECON_OPTIONAL_FILES = ["RECON_IMPORT_SAFETY_MAP.csv"] as const;
+
+export const RECON_REPORT_FILE = "PHASE2_REPORT.md";
 
 const NOT_OPERATIONAL_FACT = new Set([
   "BAT-010",
@@ -160,16 +163,21 @@ const SOURCE_CLASSES = new Set([
 const QUANTITY_STATUSES = new Set(["stated", "range_estimate", "unknown"]);
 const CONFIDENCES = new Set(["High", "Medium", "Low"]);
 
+export const RECON_CLASSIFICATIONS = [
+  "IMPORTABLE_AFTER_CONFIRMATION",
+  "REQUIRES_MISSING_INFORMATION",
+  "UNSUPPORTED_BY_CURRENT_SCHEMA",
+  "CONFLICT_REQUIRES_HUMAN_REVIEW",
+  "REFERENCE_ONLY",
+  "NOT_AN_OPERATIONAL_FACT"
+] as const;
+
+export type ReconClassificationName = (typeof RECON_CLASSIFICATIONS)[number];
+
 export type ReconRow = Record<string, string>;
 
 export type ReconClassification = {
-  classification:
-    | "IMPORTABLE_AFTER_CONFIRMATION"
-    | "REQUIRES_MISSING_INFORMATION"
-    | "UNSUPPORTED_BY_CURRENT_SCHEMA"
-    | "CONFLICT_REQUIRES_HUMAN_REVIEW"
-    | "REFERENCE_ONLY"
-    | "NOT_AN_OPERATIONAL_FACT";
+  classification: ReconClassificationName;
   potentialDestination: string | null;
   missingFields: string[];
   conflicts: string[];
@@ -279,6 +287,10 @@ export function classifyReconRecord(row: ReconRow): ReconClassification {
 export type ReconItem = ReconClassification & {
   reconId: string;
   redacted: boolean;
+  sourceFile: string;
+  sourceRow: number;
+  sourceLine: number;
+  sourceRowHash: string;
   dataset: string;
   recordType: string;
   sourceClass: string;
@@ -291,6 +303,7 @@ export type ReconItem = ReconClassification & {
 export type ReconAnalysis = {
   sourceChecksum: string;
   sourceFiles: Array<{ name: string; bytes: number; sha256: string }>;
+  referenceCounts: Record<string, number>;
   items: ReconItem[];
   counts: {
     total: number;
@@ -298,6 +311,10 @@ export type ReconAnalysis = {
     byClassification: Record<string, number>;
     byConfidence: Record<string, number>;
     bySourceClass: Record<string, number>;
+    files: number;
+    datasets: number;
+    referenceFiles: number;
+    optionalFiles: number;
     redacted: number;
   };
 };
@@ -333,10 +350,32 @@ export function analyseReconstructionPackage(files: SourceFile[]): ReconAnalysis
     byName.set(name, { name, bytes: file.bytes });
   }
 
+  const knownFiles = new Set<string>([
+    ...RECON_DATASETS.map((item) => item.file),
+    ...RECON_REFERENCE_FILES,
+    ...RECON_OPTIONAL_FILES
+  ]);
+  const unknown = [...byName.keys()].filter((name) => !knownFiles.has(name));
+  if (unknown.length) throw new Error(`Unexpected reconstruction files: ${unknown.join(", ")}`);
   const missing = RECON_DATASETS.filter((item) => !byName.has(item.file)).map((item) => item.file);
   const missingReference = RECON_REFERENCE_FILES.filter((name) => !byName.has(name));
   if (missing.length || missingReference.length) {
     throw new Error(`Missing required reconstruction files: ${[...missing, ...missingReference].join(", ")}`);
+  }
+  const report = byName.get(RECON_REPORT_FILE)!;
+  if (report.bytes.length === 0) throw new Error(`${RECON_REPORT_FILE}: the report is empty.`);
+
+  const referenceCounts: Record<string, number> = {};
+  for (const name of RECON_REFERENCE_FILES) {
+    if (name === RECON_REPORT_FILE) continue;
+    const file = byName.get(name)!;
+    const { header, records } = parseCsvRecords(new TextDecoder("utf-8", { fatal: false }).decode(file.bytes));
+    if (header.length === 0 || records.length === 0) throw new Error(`${name}: the reference table is empty.`);
+    referenceCounts[name] = records.length;
+  }
+  for (const name of RECON_OPTIONAL_FILES) {
+    const file = byName.get(name);
+    if (file && file.bytes.length === 0) throw new Error(`${name}: the optional file is empty.`);
   }
 
   const items: ReconItem[] = [];
@@ -355,8 +394,13 @@ export function analyseReconstructionPackage(files: SourceFile[]): ReconAnalysis
     }
     byDataset[config.dataset] = records.length;
 
-    for (const row of records) {
-      const context = `${config.file} row ${row.recon_id || "?"}`;
+    for (const [rowIndex, row] of records.entries()) {
+      const sourceRow = rowIndex + 1;
+      const sourceLine = rowIndex + 2;
+      const sourceRowHash = createHash("sha256")
+        .update(RECON_COLUMNS.map((column) => row[column] ?? "").join("\u0000"))
+        .digest("hex");
+      const context = `${config.file} row ${sourceRow} (${row.recon_id || "?"})`;
       for (const key of [
         "recon_id",
         "dataset",
@@ -389,6 +433,10 @@ export function analyseReconstructionPackage(files: SourceFile[]): ReconAnalysis
         ...classification,
         reconId: row.recon_id,
         redacted,
+        sourceFile: config.file,
+        sourceRow,
+        sourceLine,
+        sourceRowHash,
         dataset: row.dataset,
         recordType: row.record_type,
         sourceClass: row.source_class,
@@ -421,6 +469,7 @@ export function analyseReconstructionPackage(files: SourceFile[]): ReconAnalysis
     sourceFiles: used
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((file) => ({ name: file.name, bytes: file.bytes.length, sha256: digest(file.bytes) })),
+    referenceCounts,
     items,
     counts: {
       total: items.length,
@@ -428,9 +477,141 @@ export function analyseReconstructionPackage(files: SourceFile[]): ReconAnalysis
       byClassification,
       byConfidence,
       bySourceClass,
+      files: used.length,
+      datasets: RECON_DATASETS.length,
+      referenceFiles: RECON_REFERENCE_FILES.length,
+      optionalFiles: RECON_OPTIONAL_FILES.filter((name) => byName.has(name)).length,
       redacted: items.filter((item) => item.redacted).length
     }
   };
+}
+
+export type PromotionStatus =
+  | "ELIGIBLE_AFTER_HUMAN_CONFIRMATION"
+  | "NOT_ELIGIBLE"
+  | "REFERENCE_ONLY"
+  | "NON_OPERATIONAL";
+
+export function promotionStatus(item: Pick<ReconItem, "classification">): PromotionStatus {
+  if (item.classification === "IMPORTABLE_AFTER_CONFIRMATION") return "ELIGIBLE_AFTER_HUMAN_CONFIRMATION";
+  if (item.classification === "REFERENCE_ONLY") return "REFERENCE_ONLY";
+  if (item.classification === "NOT_AN_OPERATIONAL_FACT") return "NON_OPERATIONAL";
+  return "NOT_ELIGIBLE";
+}
+
+export function registerRows(analysis: ReconAnalysis): Array<Record<string, string>> {
+  return analysis.items.map((item) => {
+    const source = item.sourceData;
+    const row: Record<string, string> = {
+      archive_record_id: item.reconId,
+      package_checksum: analysis.sourceChecksum,
+      source_file: item.sourceFile,
+      source_row: String(item.sourceRow),
+      source_line: String(item.sourceLine),
+      source_row_hash: item.sourceRowHash,
+      dataset: item.dataset,
+      record_type: item.recordType,
+      classification: item.classification,
+      potential_destination: item.potentialDestination ?? "",
+      evidence_type: item.sourceClass,
+      confidence: item.confidence,
+      reconciliation_status: item.reconciliationStatus,
+      reconciliation_ref: item.reconciliationRef ?? "",
+      missing_fields: item.missingFields.join("; "),
+      conflicts: item.conflicts.join("; "),
+      related_hatch: source.batch_ref_as_stated ?? "",
+      related_pond: source.pond_ref ?? "",
+      related_entities: [
+        source.batch_ref_as_stated ? `hatch:${source.batch_ref_as_stated}` : "",
+        source.pond_ref ? `pond:${source.pond_ref}` : ""
+      ]
+        .filter(Boolean)
+        .join("; "),
+      promotion_status: promotionStatus(item),
+      promotion_reason: item.reason,
+      human_confirmation_required: String(item.humanConfirmationRequired),
+      redacted: String(item.redacted)
+    };
+    for (const column of RECON_COLUMNS) {
+      row[`source_${column}`] = source[column] ?? "";
+    }
+    return row;
+  });
+}
+
+export function reconciliationMarkdown(analysis: ReconAnalysis): string {
+  const classifications = RECON_CLASSIFICATIONS;
+  const datasetRows = RECON_DATASETS.map((config) => {
+    const items = analysis.items.filter((item) => item.dataset === config.dataset);
+    const cells = classifications.map((classification) => {
+      const count = items.filter((item) => item.classification === classification).length;
+      return count === 0 ? "0" : String(count);
+    });
+    return `| ${config.dataset} | ${config.file} | ${items.length} | ${cells.join(" | ")} |`;
+  }).join("\n");
+  const statusRows = classifications
+    .map((classification) => `| ${classification} | ${analysis.counts.byClassification[classification] ?? 0} |`)
+    .join("\n");
+  const fileRows = analysis.sourceFiles
+    .map((file) => `| ${file.name} | ${file.bytes} | \`${file.sha256}\` |`)
+    .join("\n");
+  return `# Reconstruction reconciliation
+
+## Package identity
+
+- Package checksum (SHA-256): \`${analysis.sourceChecksum}\`
+- Regular files in package: **${analysis.counts.files}**
+- Operational datasets: **${analysis.counts.datasets}**
+- Reference files (including report): **${analysis.counts.referenceFiles}**
+- Optional files present: **${analysis.counts.optionalFiles}**
+- Source records: **${analysis.counts.total}**
+- Personal-finance records redacted: **${analysis.counts.redacted}**
+
+The recovered zip contains 14 entries: one directory entry and 13 regular files
+(12 CSVs plus \`PHASE2_REPORT.md\`). No 13th CSV is present. The optional
+\`RECON_IMPORT_SAFETY_MAP.csv\` is absent and was not fabricated.
+
+## Records by dataset and classification
+
+| Dataset | Source file | Records | Importable | Missing info | Unsupported | Conflict | Reference | Non-operational |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+${datasetRows}
+| **Total** | | **${analysis.counts.total}** | ${classifications
+    .map((classification) => analysis.counts.byClassification[classification] ?? 0)
+    .join(" | ")} |
+
+## Records by classification
+
+| Classification | Count |
+|---|---:|
+${statusRows}
+| **Total** | **${analysis.counts.total}** |
+
+## File inventory
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+${fileRows}
+
+## Interpretation rules
+
+- Unknown is not zero.
+- Estimated is not verified.
+- Suspected disease is not a confirmed diagnosis.
+- Missing dates, units and quantities remain missing.
+- Conflicting names and dates remain visible.
+- No pond assignment, fish count, treatment dose or stock balance was inferred.
+- Reconstructed facts, user claims, photographs, calculations, recommendations and unknowns
+  remain distinct through \`source_class\` and the row register.
+- No record is promoted automatically. Promotion is a future human-controlled workflow.
+
+## Row-level register
+
+See \`RECON_ROW_REGISTER.csv\` for all ${analysis.counts.total} records, including source
+file, data row, physical line, source-row hash, original source values, provenance,
+confidence, reconciliation status, missing information, conflicts, related hatch/pond
+references and promotion eligibility.
+`;
 }
 
 export function mappingRows(analysis: ReconAnalysis): Array<Record<string, string>> {

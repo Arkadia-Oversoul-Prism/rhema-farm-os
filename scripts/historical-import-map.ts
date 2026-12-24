@@ -4,6 +4,9 @@ import {
   analyseReconstructionPackage,
   exceptionRows,
   mappingRows,
+  RECON_COLUMNS,
+  reconciliationMarkdown,
+  registerRows,
   writeCsv
 } from "../src/lib/historical-import";
 
@@ -20,6 +23,7 @@ const files = readdirSync(directory)
 const analysis = analyseReconstructionPackage(files);
 const mapping = mappingRows(analysis);
 const exceptions = exceptionRows(analysis);
+const register = registerRows(analysis);
 const output = "docs/recon";
 mkdirSync(output, { recursive: true });
 
@@ -41,6 +45,39 @@ writeFileSync(
     "import_key",
     "reason"
   ])
+);
+writeFileSync(
+  join(output, "RECON_ROW_REGISTER.csv"),
+  writeCsv(register, [
+    "archive_record_id",
+    "package_checksum",
+    "source_file",
+    "source_row",
+    "source_line",
+    "source_row_hash",
+    "dataset",
+    "record_type",
+    "classification",
+    "potential_destination",
+    "evidence_type",
+    "confidence",
+    "reconciliation_status",
+    "reconciliation_ref",
+    "missing_fields",
+    "conflicts",
+    "related_hatch",
+    "related_pond",
+    "related_entities",
+    "promotion_status",
+    "promotion_reason",
+    "human_confirmation_required",
+    "redacted",
+    ...RECON_COLUMNS.map((column) => `source_${column}`)
+  ])
+);
+writeFileSync(
+  join(output, "RECON_RECONCILIATION.md"),
+  reconciliationMarkdown(analysis)
 );
 writeFileSync(
   join(output, "RECON_IMPORT_EXCEPTIONS.csv"),
@@ -71,10 +108,15 @@ writeFileSync(
   join(output, "RECON_IMPORT_SUMMARY.md"),
   `# Historical reconstruction import mapping
 
-Generated from the Phase 2 reconstruction package. This file contains metadata only;
-the raw source rows are not committed.
+Generated from the Phase 2 reconstruction package. The row-level register contains the
+original source values for every non-redacted record; the two personal-finance records
+are redacted before the register is written.
 
 - Package checksum (SHA-256): \`${analysis.sourceChecksum}\`
+- Zip entries: **14** (one directory entry plus 13 regular files)
+- Regular files: **${analysis.counts.files}** (12 CSVs plus \`PHASE2_REPORT.md\`)
+- Datasets: **${analysis.counts.datasets}**
+- Reference files: **${analysis.counts.referenceFiles}**
 - Records: **${analysis.counts.total}**
 - Unique reconstruction IDs: **${analysis.counts.total}**
 - Operational records eligible for immediate import: **0**
@@ -133,4 +175,6 @@ only; it never writes to \`FishCohort\`, \`MortalityRecord\`, \`AquacultureObser
 
 console.log(JSON.stringify(analysis.counts, null, 2));
 console.log(`Wrote ${output}/RECON_IMPORT_MAPPING.csv (${mapping.length} rows)`);
+console.log(`Wrote ${output}/RECON_ROW_REGISTER.csv (${register.length} rows)`);
+console.log(`Wrote ${output}/RECON_RECONCILIATION.md`);
 console.log(`Wrote ${output}/RECON_IMPORT_EXCEPTIONS.csv (${exceptions.length} rows)`);

@@ -64,7 +64,8 @@ export default async function HistoricalImportPage({ searchParams }: { searchPar
       <div className="card">
         <h2>Preview a reconstruction package</h2>
         <p className="muted">
-          Upload the 13 Phase 2 files (RECON_01 to RECON_12 and PHASE2_REPORT.md). The preview validates the
+          Upload the 13 Phase 2 files (RECON_01 to RECON_12 and PHASE2_REPORT.md). The zip has 14
+          entries including its folder; select the files themselves. The preview validates the
           19-column layout and requires all 79 records. It does not import anything.
         </p>
         <form action={previewHistoricalImportAction} encType="multipart/form-data">
@@ -155,6 +156,7 @@ export default async function HistoricalImportPage({ searchParams }: { searchPar
                   <th>Dataset</th>
                   <th>Type</th>
                   <th>Classification</th>
+                  <th>Source row</th>
                   <th>Source</th>
                   <th>Confidence</th>
                   <th>Reconciliation</th>
@@ -172,6 +174,9 @@ export default async function HistoricalImportPage({ searchParams }: { searchPar
                       <td>{item.dataset}</td>
                       <td>{source.record_type ?? item.recordType}</td>
                       <td>{label(item.classification)}</td>
+                      <td>
+                        {item.sourceFile ?? "—"} · {item.sourceRow ?? "—"}
+                      </td>
                       <td>{label(item.sourceClass)}</td>
                       <td>{item.confidence}</td>
                       <td>{label(item.reconciliationStatus)}</td>

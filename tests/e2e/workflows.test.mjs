@@ -1451,6 +1451,37 @@ test("N. governed historical import previews, approves, archives and surfaces re
   assert.equal(records.status, 200);
   assert.equal(records.data.length, 79);
   assert.equal(records.data[0].promotedEntityType, null);
+  assert.equal(records.data[0].sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.equal(records.data[0].sourceRow, 1);
+
+  const archivePackages = await manager.json("GET", "/api/archive/packages");
+  assert.equal(archivePackages.status, 200);
+  assert.ok(archivePackages.data.some((item) => item.id === batch.id && item.status === "EXECUTED"));
+
+  const archivePackage = await manager.json("GET", `/api/archive/packages/${batch.id}`);
+  assert.equal(archivePackage.status, 200);
+  assert.equal(archivePackage.data._count.records, 79);
+  assert.equal(archivePackage.data.datasets.find((item) => item.dataset === "batches")?.count, 10);
+
+  const archiveRows = await manager.json(
+    "GET",
+    `/api/archive/records?batchId=${batch.id}&dataset=batches&limit=100`
+  );
+  assert.equal(archiveRows.status, 200);
+  assert.equal(archiveRows.data.total, 10);
+  assert.equal(archiveRows.data.records[0].reconId, "BAT-001");
+  assert.equal(archiveRows.data.records[0].sourceRow, 1);
+  assert.equal(archiveRows.data.records[0].sourceFile, "RECON_01_batches_hatch_cycles.csv");
+
+  const archiveDetail = await manager.json("GET", `/api/archive/records/${archiveRows.data.records[0].id}`);
+  assert.equal(archiveDetail.status, 200);
+  assert.equal(archiveDetail.data.record.reconId, "BAT-001");
+  assert.ok(archiveDetail.data.audit.some((event) => event.action === "historical_import.execute"));
+
+  const anonymousArchive = await fetch(`${BASE}/api/archive/packages`);
+  assert.equal(anonymousArchive.status, 401);
+  const anonymousArchivePage = await fetch(`${BASE}/archive`, { redirect: "manual" });
+  assert.ok([302, 307].includes(anonymousArchivePage.status));
 
   const afterUnits = await admin.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
   assert.equal(afterUnits.status, 200);
@@ -1469,4 +1500,40 @@ test("N. governed historical import previews, approves, archives and surfaces re
   const adminPage = await admin.request("/admin/historical-import");
   assert.equal(adminPage.status, 200);
   assert.ok((await adminPage.text()).includes("Preview a reconstruction package"));
+
+  const archivePage = await manager.request(`/archive?packageId=${batch.id}`);
+  assert.equal(archivePage.status, 200);
+  const archiveHtml = await archivePage.text();
+  assert.ok(archiveHtml.includes("Historical archive"));
+  assert.ok(archiveHtml.includes("Reconstructed archive"));
+  assert.ok(archiveHtml.includes("BAT-001"));
+  assert.ok(archiveHtml.includes("not operational"));
+  assert.ok(archiveHtml.includes("Filter"));
+  assert.ok(archiveHtml.includes('name="viewport"'));
+  assert.ok(!archiveHtml.includes("Manage import"), "operations managers do not get admin controls");
+
+  const adminArchivePage = await admin.request(`/archive?packageId=${batch.id}`);
+  assert.equal(adminArchivePage.status, 200);
+  assert.ok((await adminArchivePage.text()).includes("Manage import"));
+
+  const recordPage = await manager.request(`/archive/records/${archiveRows.data.records[0].id}`);
+  assert.equal(recordPage.status, 200);
+  const recordHtml = await recordPage.text();
+  assert.ok(recordHtml.includes("What still requires verification"));
+  assert.ok(recordHtml.includes("Original source values"));
+  assert.ok(recordHtml.includes("Audit history"));
+  assert.ok(recordHtml.includes("RECON_01_batches_hatch_cycles.csv"));
+
+  const eventRows = await manager.json(
+    "GET",
+    `/api/archive/records?batchId=${batch.id}&dataset=events&limit=100`
+  );
+  assert.equal(eventRows.status, 200);
+  const redacted = eventRows.data.records.find((record) => record.reconId === "EVT-009");
+  assert.ok(redacted, "the redacted personal-finance record must remain in the archive");
+  const redactedPage = await manager.request(`/archive/records/${redacted.id}`);
+  assert.equal(redactedPage.status, 200);
+  const redactedHtml = await redactedPage.text();
+  assert.ok(redactedHtml.includes("Personal financial details in this record were redacted"));
+  assert.ok(!redactedHtml.toLowerCase().includes("loan"));
 });

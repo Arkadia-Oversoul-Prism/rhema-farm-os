@@ -757,6 +757,10 @@ model HistoricalImportItem {
   batchId                   String
   batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
   reconId                   String
+  sourceFile                String?
+  sourceRow                 Int?
+  sourceLine                Int?
+  sourceRowHash             String?
   dataset                   String
   recordType                String
   classification            HistoricalImportClassification
@@ -774,7 +778,9 @@ model HistoricalImportItem {
 
   @@unique([batchId, reconId])
   @@index([batchId, classification])
+  @@index([batchId, dataset])
   @@index([importKey])
+  @@index([sourceFile, sourceRow])
 }
 
 model HistoricalReconstructionRecord {
@@ -782,6 +788,10 @@ model HistoricalReconstructionRecord {
   batchId                   String
   batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Restrict)
   reconId                   String
+  sourceFile                String?
+  sourceRow                 Int?
+  sourceLine                Int?
+  sourceRowHash             String?
   dataset                   String
   recordType                String
   classification            HistoricalImportClassification
@@ -797,11 +807,14 @@ model HistoricalReconstructionRecord {
   sourceData                Json
   promotedEntityType        String?
   promotedEntityId          String?
+  importedById              String?
   importedAt                DateTime                      @default(now())
 
   @@unique([batchId, reconId])
+  @@index([batchId, dataset])
   @@index([dataset, importedAt])
   @@index([classification])
+  @@index([sourceFile, sourceRow])
 }
 
 model Supplier {

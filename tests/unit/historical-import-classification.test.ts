@@ -6,6 +6,8 @@ import {
   analyseReconstructionPackage,
   exceptionRows,
   mappingRows,
+  promotionStatus,
+  registerRows,
   type SourceFile
 } from "../../src/lib/historical-import";
 
@@ -42,6 +44,11 @@ test("the 79-record package is fully accounted for and classified", () => {
   });
   assert.equal(mappingRows(analysis).length, 79);
   assert.equal(exceptionRows(analysis).length, 75);
+  assert.equal(registerRows(analysis).length, 79);
+  assert.equal(analysis.counts.files, 13);
+  assert.equal(analysis.counts.datasets, 9);
+  assert.equal(analysis.counts.referenceFiles, 4);
+  assert.equal(analysis.counts.optionalFiles, 0);
   assert.equal(analysis.counts.redacted, 2);
 });
 
@@ -58,6 +65,13 @@ test("classification preserves provenance and marks conflicts", () => {
   assert.equal(byId.get("FEED-006")?.sourceData.source_class, "SUPPLIED_BY_PRAISE");
   assert.equal(byId.get("FEED-006")?.sourceData.quantity, "");
   assert.equal(byId.get("FEED-006")?.sourceData.quantity_status, "unknown");
+  const batch = byId.get("BAT-001");
+  assert.equal(batch?.sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.equal(batch?.sourceRow, 1);
+  assert.equal(batch?.sourceLine, 2);
+  assert.equal(batch?.sourceRowHash.length, 64);
+  assert.equal(batch?.sourceData.recon_id, "BAT-001");
+  assert.equal(batch ? promotionStatus(batch) : null, "NOT_ELIGIBLE");
 
   const loanRecord = byId.get("EVT-009");
   assert.equal(loanRecord?.redacted, true);
@@ -84,4 +98,15 @@ test("missing files and truncated datasets are rejected", () => {
       : file
   );
   assert.throws(() => analyseReconstructionPackage(truncated), /RECON_01/);
+  assert.throws(
+    () => analyseReconstructionPackage(files.filter((file) => file.name !== "PHASE2_REPORT.md")),
+    /Missing required reconstruction files/
+  );
+  assert.throws(
+    () => analyseReconstructionPackage([
+      ...files,
+      { name: "unexpected.csv", bytes: Buffer.from("recon_id,dataset\nX-1,events\n") }
+    ]),
+    /Unexpected reconstruction files/
+  );
 });

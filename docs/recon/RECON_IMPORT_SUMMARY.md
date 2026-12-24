@@ -1,9 +1,14 @@
 # Historical reconstruction import mapping
 
-Generated from the Phase 2 reconstruction package. This file contains metadata only;
-the raw source rows are not committed.
+Generated from the Phase 2 reconstruction package. The row-level register contains the
+original source values for every non-redacted record; the two personal-finance records
+are redacted before the register is written.
 
 - Package checksum (SHA-256): `fa958ecb4e55fb97997866b25fdfaf702d0d1df181b8a1707556d4586e758653`
+- Zip entries: **14** (one directory entry plus 13 regular files)
+- Regular files: **13** (12 CSVs plus `PHASE2_REPORT.md`)
+- Datasets: **9**
+- Reference files: **4**
 - Records: **79**
 - Unique reconstruction IDs: **79**
 - Operational records eligible for immediate import: **0**

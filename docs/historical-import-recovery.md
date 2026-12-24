@@ -8,11 +8,15 @@ confidence, reconciliation status, missing fields and conflicts intact.
 
 ## Source package
 
-The package was supplied as `Recon.zip`. It contains 12 CSVs and `PHASE2_REPORT.md` (13 files).
-The raw files are not committed.
+The package was supplied as `Recon.zip`. The zip has 14 entries: one directory entry and
+13 regular files (12 `RECON_*` CSVs plus `PHASE2_REPORT.md`). The task brief described
+14 files / 13 CSVs; no 13th CSV exists in the recovered zip. The optional
+`RECON_IMPORT_SAFETY_MAP.csv` is absent and was not fabricated. The discrepancy is
+recorded rather than hidden.
 
 - Package SHA-256: `fa958ecb4e55fb97997866b25fdfaf702d0d1df181b8a1707556d4586e758653`
-- Files: 13 (12 `RECON_*` CSVs plus `PHASE2_REPORT.md`)
+- Zip entries: 14 (1 directory + 13 regular files)
+- Regular files: 13 (12 `RECON_*` CSVs plus `PHASE2_REPORT.md`)
 - Records: 79
 - Unique reconstruction IDs: 79
 - Operational records eligible for immediate import: 0
@@ -41,6 +45,12 @@ The mapping artifacts are generated from the supplied files:
   classification, missing fields, conflicts, confidence and reason.
 - `docs/recon/RECON_IMPORT_EXCEPTIONS.csv` — every record that needs human review,
   confirmation or a schema decision.
+- `docs/recon/RECON_ROW_REGISTER.csv` — all 79 records with source file, data row,
+  physical line, source-row hash, original source values, provenance, confidence,
+  reconciliation status, missing information, conflicts, related hatch/pond references
+  and promotion eligibility. The two personal-finance rows are redacted.
+- `docs/recon/RECON_RECONCILIATION.md` — package accounting, records by dataset and
+  status, file inventory and interpretation rules.
 - `docs/recon/RECON_IMPORT_SUMMARY.md` — counts, source-file checksums and decisions.
 
 They are reproducible with:
@@ -49,7 +59,8 @@ They are reproducible with:
 npm run recon:map -- <directory containing RECON_*.csv and PHASE2_REPORT.md>
 ```
 
-The script writes metadata only. It never writes raw source rows into the repository.
+The script writes the row register with original values for non-redacted records. The two
+personal-finance rows are redacted before writing; no loan text is committed.
 
 ## Personal loan information
 
@@ -105,11 +116,14 @@ Migration: `prisma/migrations/20261224194724_historical_reconstruction_import`.
   status, missing fields and conflicts.
 - `HistoricalReconstructionRecord` — one immutable archive row per executed record. It
   preserves the same provenance and adds `importKey` (unique), `promotedEntityType`,
-  `promotedEntityId` and `promotedAt`. Promotion is not implemented; the fields exist so
-  a future governed promotion can be audited.
+  `promotedEntityId`, `importedById` and `importedAt`. Promotion is not implemented; the
+  fields exist so a future governed promotion can be audited.
+- Both staging and archive rows now carry `sourceFile`, `sourceRow` (1-based data row),
+  `sourceLine` (1-based physical CSV line), `sourceRowHash` and the importing actor.
 
-The migration is additive. It creates two enums and three tables with foreign keys and
-indexes. It does not alter or drop existing columns.
+Migration `20261224194724_historical_reconstruction_import` creates two enums and three
+tables. Migration `20261224204355_archive_source_locators` adds nullable source locator
+columns and indexes. Both are additive; neither alters or drops existing columns.
 
 ## Import workflow
 
@@ -133,25 +147,58 @@ Each step writes an audit event in the same transaction:
 - `/admin/historical-import` — ADMIN-only preview, review, approval and execution.
   It shows package checksum, source-file hashes, classification counts, every staged
   record, and the batch history.
+- `/archive` — the Historical Archive. Authorized operators can view packages, browse
+  the nine datasets, filter by dataset, reconciliation status, evidence type, hatch and
+  free text, and open each record. The page is mobile-first and every record is labelled
+  **not operational**.
+- `/archive/records/[id]` — record detail with source file/row/line, source-row hash,
+  provenance, confidence, reconciliation status, missing information, conflicts,
+  related hatch/pond references, original source values, promotion boundary and batch
+  audit history.
 - `/operations/aquaculture` — authorized operators see a **Historical reconstruction**
-  section with the archived records, their source, confidence and classification, each
-  labelled **not current stock**. The section does not alter active fish totals or offer
-  the records as write targets.
-- API routes under `/api/historical-import` provide the same workflow for scripts and
-  tests. Authorization is enforced by the service, not by the route.
+  section with a link to the full archive. The section does not alter active fish totals
+  or offer the records as write targets.
+- API routes under `/api/historical-import` provide the governed import workflow. Read
+  routes under `/api/archive` expose packages, records and record detail. Authorization
+  is enforced by the service, not by the route.
 
 ## Data-to-UI chain
 
 | Stage | Status | Evidence |
 |---|---|---|
-| Recovered source record | Complete | 13 files, 79 records, checksum `fa958ecb…` |
-| Provenance-preserving mapping | Complete | `docs/recon/` artifacts, 79/79 accounted for |
+| Recovered source record | Complete | 14 zip entries (13 regular files), 79 records, checksum `fa958ecb…` |
+| Provenance-preserving mapping | Complete | `docs/recon/` artifacts including the 79-row register |
 | Import preview | Implemented and tested | Atomicity and E2E import tests |
 | Human approval | Implemented and tested | ADMIN-only approval; role rejection tests |
 | Authenticated application write | Implemented and tested | Archive rows only; operational counts unchanged |
 | Database persistence | Verified in disposable test DB | 79 archive rows; real package check |
 | Aquaculture service query | Verified | Archive list service and E2E test N |
-| UI display | Verified | `/operations/aquaculture` and `/admin/historical-import` E2E assertions |
+| Archive API | Implemented and tested | `/api/archive/packages`, `/api/archive/records` |
+| Archive UI | Verified | `/archive` and `/archive/records/[id]` E2E and browser checks |
+| Aquaculture summary | Verified | `/operations/aquaculture` E2E assertions |
+
+
+## Browser and mobile acceptance
+
+The real recovered package was imported into a disposable local PostgreSQL database and
+viewed through the running Next.js application as the seeded `OPERATIONS_MANAGER`
+(Praise). The mobile viewport was emulated at 390 × 844 CSS pixels with Chromium CDP.
+The effective layout width was 407 CSS pixels on the index pages (desktop scrollbar
+allowance) and 390 on the record detail page; `document.documentElement.scrollWidth`
+equalled the viewport width in every check, so there was no horizontal overflow.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Archive index at mobile width | 79-record package, 50 record links on first page, no horizontal overflow | `docs/evidence/archive-mobile.png` |
+| Archive records list | BAT-001 visible, each row labelled **not operational** | `docs/evidence/archive-mobile-records.png` |
+| Record detail | Source file, row 1 / line 2, source hash, missing fields, original values, audit | `docs/evidence/archive-mobile-record.png`, `docs/evidence/archive-mobile-record-verification.png` |
+| Hatch 1.6 filter | `hatch=1.6` retained; 30 matching records; no horizontal overflow | `docs/evidence/archive-mobile-hatch-1-6.png`, `docs/evidence/archive-mobile-hatch-1-6-records.png` |
+| Desktop archive | Package, dataset tabs and filters render in the existing visual system | `docs/evidence/archive-desktop.png` |
+| Desktop record detail | Original source values and verification section render | `docs/evidence/archive-desktop-record.png` |
+
+The hatch 1.6 filter returned 30 records, including `BAT-005`, `BAT-006`, `EVT-003` and
+`EVT-006`. The records retain their original source descriptions and uncertainty labels.
+No archive page changes operational totals.
 
 ## Required human decisions before any promotion
 

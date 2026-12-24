@@ -5,6 +5,7 @@ import { ApiError } from "../errors";
 import { hasCapability, type Actor } from "../permissions";
 import {
   analyseReconstructionPackage,
+  RECON_CLASSIFICATIONS,
   RECON_DATASETS,
   type ReconAnalysis,
   type SourceFile
@@ -50,6 +51,10 @@ function itemData(batchId: string, analysis: ReconAnalysis): Prisma.HistoricalIm
   return analysis.items.map((item) => ({
     batchId,
     reconId: item.reconId,
+    sourceFile: item.sourceFile,
+    sourceRow: item.sourceRow,
+    sourceLine: item.sourceLine,
+    sourceRowHash: item.sourceRowHash,
     dataset: item.dataset,
     recordType: item.recordType,
     classification: item.classification,
@@ -178,10 +183,27 @@ export async function executeHistoricalImport(actor: Actor, batchId: string) {
       return { batch, accepted: 0, skipped: batch.recordCount, alreadyExecuted: true };
     }
 
+    const importKeys = batch.items.map((item) => item.importKey);
+    const duplicates = await tx.historicalReconstructionRecord.findMany({
+      where: { importKey: { in: importKeys } },
+      select: { importKey: true },
+      take: 20
+    });
+    if (duplicates.length > 0) {
+      throw new ApiError(
+        409,
+        `Archive records already exist for: ${duplicates.map((item) => item.importKey).join(", ")}.`
+      );
+    }
+
     const created = await tx.historicalReconstructionRecord.createMany({
       data: batch.items.map((item) => ({
         batchId: item.batchId,
         reconId: item.reconId,
+        sourceFile: item.sourceFile,
+        sourceRow: item.sourceRow,
+        sourceLine: item.sourceLine,
+        sourceRowHash: item.sourceRowHash,
         dataset: item.dataset,
         recordType: item.recordType,
         classification: item.classification,
@@ -194,9 +216,9 @@ export async function executeHistoricalImport(actor: Actor, batchId: string) {
         reconciliationRef: item.reconciliationRef,
         missingFields: item.missingFields as Prisma.InputJsonValue,
         conflicts: item.conflicts as Prisma.InputJsonValue,
-        sourceData: item.sourceData as Prisma.InputJsonValue
-      })),
-      skipDuplicates: true
+        sourceData: item.sourceData as Prisma.InputJsonValue,
+        importedById: actor.id
+      }))
     });
     const accepted = created.count;
     const skipped = batch.items.length - accepted;
@@ -274,4 +296,191 @@ export type ReconstructionSource = Record<string, string>;
 export function reconstructionSource(record: { sourceData: Prisma.JsonValue }): ReconstructionSource {
   const data = record.sourceData;
   return data && typeof data === "object" && !Array.isArray(data) ? (data as ReconstructionSource) : {};
+}
+
+// --- Historical archive read model ------------------------------------------
+
+export type ArchiveRecordFilter = {
+  batchId?: string;
+  dataset?: string;
+  classification?: string;
+  sourceClass?: string;
+  hatch?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+};
+
+function archiveLimit(value: number | undefined, fallback: number): number {
+  const requested = Number.isFinite(value) ? Number(value) : fallback;
+  return Math.min(Math.max(requested, 1), 100);
+}
+
+function archiveOffset(value: number | undefined): number {
+  const requested = Number.isFinite(value) ? Number(value) : 0;
+  return Math.max(requested, 0);
+}
+
+export async function listArchivePackages(actor: Actor) {
+  requireCapability(actor, "ops:read");
+  return prisma.historicalImportBatch.findMany({
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    include: { _count: { select: { items: true, records: true } } }
+  });
+}
+
+export async function getArchivePackage(actor: Actor, batchId: string) {
+  requireCapability(actor, "ops:read");
+  if (!batchId) throw new ApiError(400, "Archive package is required.");
+  const batch = await prisma.historicalImportBatch.findUnique({
+    where: { id: batchId },
+    include: { _count: { select: { items: true, records: true } } }
+  });
+  if (!batch) throw new ApiError(404, "Archive package not found.");
+  const [datasets, classifications, sourceClasses, rows, users] = await Promise.all([
+    prisma.historicalReconstructionRecord.groupBy({
+      by: ["dataset"],
+      where: { batchId },
+      orderBy: { dataset: "asc" },
+      _count: { _all: true }
+    }),
+    prisma.historicalReconstructionRecord.groupBy({
+      by: ["classification"],
+      where: { batchId },
+      orderBy: { classification: "asc" },
+      _count: { _all: true }
+    }),
+    prisma.historicalReconstructionRecord.groupBy({
+      by: ["sourceClass"],
+      where: { batchId },
+      orderBy: { sourceClass: "asc" },
+      _count: { _all: true }
+    }),
+    prisma.historicalReconstructionRecord.findMany({
+      where: { batchId },
+      select: { sourceData: true }
+    }),
+    prisma.user.findMany({
+      where: {
+        id: {
+          in: [batch.createdById, batch.approvedById, batch.executedById].filter(
+            (id): id is string => Boolean(id)
+          )
+        }
+      },
+      select: { id: true, name: true }
+    })
+  ]);
+  const actorNames = Object.fromEntries(users.map((user) => [user.id, user.name]));
+  const hatches = [
+    ...new Set(
+      rows
+        .map((row) => reconstructionSource(row).batch_ref_as_stated?.trim())
+        .filter((value): value is string => Boolean(value))
+    )
+  ].sort((a, b) => a.localeCompare(b));
+  return {
+    ...batch,
+    actorNames,
+    datasets: datasets.map((row) => ({ dataset: row.dataset, count: row._count._all })),
+    classifications: classifications.map((row) => ({
+      classification: row.classification,
+      count: row._count._all
+    })),
+    sourceClasses: sourceClasses.map((row) => ({ sourceClass: row.sourceClass, count: row._count._all })),
+    hatches
+  };
+}
+
+export async function listArchiveRecords(actor: Actor, filter: ArchiveRecordFilter = {}) {
+  requireCapability(actor, "ops:read");
+  if (filter.dataset && !RECON_DATASETS.some((item) => item.dataset === filter.dataset)) {
+    throw new ApiError(400, "Unknown reconstruction dataset.");
+  }
+  if (filter.classification && !RECON_CLASSIFICATIONS.includes(filter.classification as never)) {
+    throw new ApiError(400, "Unknown reconstruction classification.");
+  }
+  const where: Prisma.HistoricalReconstructionRecordWhereInput = {};
+  if (filter.batchId) where.batchId = filter.batchId;
+  if (filter.dataset) where.dataset = filter.dataset;
+  if (filter.classification) {
+    where.classification = filter.classification as Prisma.EnumHistoricalImportClassificationFilter["equals"];
+  }
+  if (filter.sourceClass) where.sourceClass = filter.sourceClass;
+
+  const rows = await prisma.historicalReconstructionRecord.findMany({
+    where,
+    orderBy: [{ sourceFile: "asc" }, { sourceRow: "asc" }, { reconId: "asc" }],
+    take: 1000
+  });
+  const hatch = filter.hatch?.trim().toLowerCase();
+  const query = filter.q?.trim().toLowerCase();
+  const filtered = rows.filter((record) => {
+    const source = reconstructionSource(record);
+    if (hatch && !(source.batch_ref_as_stated ?? "").toLowerCase().includes(hatch)) return false;
+    if (query) {
+      const haystack = [
+        record.reconId,
+        record.dataset,
+        record.recordType,
+        record.classification,
+        record.sourceClass,
+        record.reconciliationStatus,
+        source.description,
+        source.batch_ref_as_stated,
+        source.pond_ref
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    return true;
+  });
+  const limit = archiveLimit(filter.limit, 50);
+  const offset = archiveOffset(filter.offset);
+  return {
+    total: filtered.length,
+    limit,
+    offset,
+    records: filtered.slice(offset, offset + limit)
+  };
+}
+
+export async function getArchiveRecord(actor: Actor, recordId: string) {
+  requireCapability(actor, "ops:read");
+  if (!recordId) throw new ApiError(400, "Archive record is required.");
+  const record = await prisma.historicalReconstructionRecord.findUnique({
+    where: { id: recordId },
+    include: { batch: true }
+  });
+  if (!record) throw new ApiError(404, "Archive record not found.");
+  const [audit, users] = await Promise.all([
+    prisma.auditEvent.findMany({
+      where: { entityType: "HistoricalImportBatch", entityId: record.batchId },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+      include: { actor: { select: { name: true } } }
+    }),
+    prisma.user.findMany({
+      where: {
+        id: {
+          in: [
+            record.importedById,
+            record.batch.createdById,
+            record.batch.approvedById,
+            record.batch.executedById
+          ].filter((id): id is string => Boolean(id))
+        }
+      },
+      select: { id: true, name: true }
+    })
+  ]);
+  return {
+    record,
+    batch: record.batch,
+    audit,
+    actorNames: Object.fromEntries(users.map((user) => [user.id, user.name]))
+  };
 }

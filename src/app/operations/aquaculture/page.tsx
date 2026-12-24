@@ -291,11 +291,15 @@ export default async function AquaculturePage({
                 );
               })}
             </ul>
-            {actor.role === "ADMIN" ? (
-              <p className="muted">
-                <a href="/admin/historical-import">Manage historical import</a>
-              </p>
-            ) : null}
+            <p className="muted">
+              <a href="/archive">Open the full historical archive</a>
+              {actor.role === "ADMIN" ? (
+                <>
+                  {" · "}
+                  <a href="/admin/historical-import">Manage historical import</a>
+                </>
+              ) : null}
+            </p>
           </div>
         </>
       ) : null}

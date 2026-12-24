@@ -1,4 +1,5 @@
 import { after, before, test } from "node:test";
+import { Prisma } from "@prisma/client";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -19,6 +20,7 @@ const FAILURE_TRIGGER = "rhema_test_fail_import_audit_trg";
 let admin: Actor;
 let manager: Actor;
 let marketing: Actor;
+let executive: Actor;
 let analysis: ReconAnalysis;
 let batchId = "";
 
@@ -95,6 +97,15 @@ before(async () => {
       role: "MARKETING"
     }
   });
+  const executiveUser = await prisma.user.create({
+    data: {
+      orgId: org.id,
+      name: "Import Executive",
+      email: "import-executive@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "EXECUTIVE"
+    }
+  });
 
   admin = {
     id: adminUser.id,
@@ -114,6 +125,13 @@ before(async () => {
     id: marketingUser.id,
     name: marketingUser.name,
     role: "MARKETING",
+    canAccessRecipes: false,
+    canAccessFinance: false
+  };
+  executive = {
+    id: executiveUser.id,
+    name: executiveUser.name,
+    role: "EXECUTIVE",
     canAccessRecipes: false,
     canAccessFinance: false
   };
@@ -217,6 +235,11 @@ test("archive rows preserve classification, provenance and unknown values", asyn
   const importable = await prisma.historicalReconstructionRecord.findUnique({ where: { importKey: "recon:BAT-005" } });
   assert.equal(importable?.classification, "IMPORTABLE_AFTER_CONFIRMATION");
   assert.equal(importable?.sourceClass, "SUPPLIED_BY_PRAISE");
+  assert.equal(importable?.sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.equal(importable?.sourceRow, 5);
+  assert.equal(importable?.sourceLine, 6);
+  assert.equal(importable?.sourceRowHash?.length, 64);
+  assert.equal(importable?.importedById, admin.id);
 
   const conflict = await prisma.historicalReconstructionRecord.findUnique({ where: { importKey: "recon:BAT-002" } });
   assert.equal(conflict?.classification, "CONFLICT_REQUIRES_HUMAN_REVIEW");
@@ -236,6 +259,87 @@ test("archive rows preserve classification, provenance and unknown values", asyn
     "personal_financial_information"
   );
   assert.ok(!JSON.stringify(loanRecord?.sourceData).toLowerCase().includes("loan"));
+});
+
+test("executive and marketing can read the archive but cannot mutate it", async () => {
+  const executivePackages = await historical.listArchivePackages(executive);
+  assert.ok(executivePackages.some((item) => item.id === batchId));
+  const executiveRows = await historical.listArchiveRecords(executive, { batchId, limit: 2 });
+  assert.equal(executiveRows.records.length, 2);
+  await assert.rejects(
+    historical.previewHistoricalImport(executive, { packageName: "executive.zip", files: files() }),
+    /permission/i
+  );
+  await assert.rejects(historical.approveHistoricalImport(executive, batchId), /permission/i);
+  await assert.rejects(historical.executeHistoricalImport(executive, batchId), /permission/i);
+
+  const marketingPackages = await historical.listArchivePackages(marketing);
+  assert.ok(marketingPackages.some((item) => item.id === batchId));
+  await assert.rejects(historical.approveHistoricalImport(marketing, batchId), /permission/i);
+});
+
+test("a second package with overlapping archive records is rejected atomically", async () => {
+  const original = await prisma.historicalImportBatch.findUniqueOrThrow({ where: { id: batchId } });
+  const duplicate = await prisma.historicalImportBatch.create({
+    data: {
+      sourcePackage: "duplicate.zip",
+      sourceChecksum: "duplicate-checksum-for-test",
+      sourceFiles: original.sourceFiles as object,
+      counts: original.counts as object,
+      recordCount: original.recordCount,
+      status: "APPROVED",
+      createdById: manager.id,
+      approvedById: admin.id,
+      approvedAt: new Date()
+    }
+  });
+  const items = await prisma.historicalImportItem.findMany({ where: { batchId } });
+  await prisma.historicalImportItem.createMany({
+    data: items.map(({ id: _id, batchId: _batchId, createdAt: _createdAt, ...item }) => ({
+      ...item,
+      batchId: duplicate.id,
+      missingFields: item.missingFields as Prisma.InputJsonValue,
+      conflicts: item.conflicts as Prisma.InputJsonValue,
+      sourceData: item.sourceData as Prisma.InputJsonValue
+    }))
+  });
+
+  await assert.rejects(historical.executeHistoricalImport(admin, duplicate.id), /already exist/);
+  assert.equal(await prisma.historicalReconstructionRecord.count(), 79);
+  assert.equal(
+    (await prisma.historicalImportBatch.findUnique({ where: { id: duplicate.id } }))?.status,
+    "APPROVED"
+  );
+  await prisma.historicalImportBatch.delete({ where: { id: duplicate.id } });
+});
+
+test("archive read model exposes packages, datasets, locators and audit", async () => {
+  const packages = await historical.listArchivePackages(manager);
+  assert.ok(packages.some((item) => item.id === batchId && item.status === "EXECUTED"));
+
+  const archivePackage = await historical.getArchivePackage(manager, batchId);
+  assert.equal(archivePackage._count.records, 79);
+  assert.equal(archivePackage.datasets.find((item) => item.dataset === "batches")?.count, 10);
+  assert.equal(archivePackage.sourceClasses.length > 0, true);
+  assert.ok(archivePackage.hatches.includes("fixture batch"));
+
+  const batchRows = await historical.listArchiveRecords(manager, { batchId, dataset: "batches", limit: 100 });
+  assert.equal(batchRows.total, 10);
+  assert.equal(batchRows.records[0].sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.equal(batchRows.records[0].sourceRow, 1);
+
+  const hatchRows = await historical.listArchiveRecords(manager, { batchId, hatch: "fixture batch", limit: 100 });
+  // EVT-009 and EXP-005 have their personal-finance hatch references redacted.
+  assert.equal(hatchRows.total, 77);
+
+  const marketingRows = await historical.listArchiveRecords(marketing, { batchId, limit: 3 });
+  assert.equal(marketingRows.records.length, 3);
+
+  const first = batchRows.records[0];
+  const detail = await historical.getArchiveRecord(manager, first.id);
+  assert.equal(detail.record.reconId, "BAT-001");
+  assert.equal(detail.record.sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.ok(detail.audit.some((event) => event.action === "historical_import.execute"));
 });
 
 test("archive reads require ops:read and reject unknown datasets", async () => {
