@@ -49,9 +49,11 @@ A fresh backup was triggered on `main` after the live preflight:
   - encrypted size `25003` bytes
   - SHA-256 `edac47dfd33f3d70991123e9ae7099d4ae06e6a693f79e6a876908cdaaecf6d6`
 
-The drill stopped before decryption because neither `BACKUP_AGE_IDENTITY` nor
-`AGE_IDENTITY` is configured in repository secrets. The object exists and is
-retrievable; the private age identity is not available.
+The drill stopped before decryption because no age identity is configured.
+Runs `51676100696` and `51678074572` checked `BACKUP_AGE_IDENTITY`,
+`AGE_IDENTITY`, `AGE_PRIVATE_KEY`, `BACKUP_AGE_PRIVATE_KEY`, and
+`BACKUP_AGE_KEY`; all are absent. The object exists and is retrievable; the
+private age identity is not available.
 
 ### What remains unproven
 

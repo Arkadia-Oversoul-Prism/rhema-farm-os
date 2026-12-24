@@ -35,9 +35,11 @@ is configured in repository secrets. The run message is:
 
 `Backup object downloaded, but no age identity secret is configured; decryption/restore cannot proceed.`
 
-Neither `BACKUP_AGE_IDENTITY` nor `AGE_IDENTITY` is present. The age identity is
-not available in the workspace either, so the backup cannot be decrypted or
-restored from this environment.
+Neither `BACKUP_AGE_IDENTITY` nor `AGE_IDENTITY` is present. A follow-up run
+`51678074572` also checked `AGE_PRIVATE_KEY`, `BACKUP_AGE_PRIVATE_KEY`, and
+`BACKUP_AGE_KEY`; none is configured. The age identity is not available in the
+workspace either, so the backup cannot be decrypted or restored from this
+environment.
 
 ## 3. Live Neon preflight
 
