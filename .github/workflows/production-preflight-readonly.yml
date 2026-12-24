@@ -142,6 +142,24 @@ jobs:
           SELECT 'database_acl', datname, datacl
             FROM pg_database
            WHERE datname = current_database();
+          SELECT 'app_role_privileges',
+                 has_database_privilege('rhema_app', current_database(), 'CONNECT') AS app_connect,
+                 has_schema_privilege('rhema_app', 'public', 'USAGE') AS app_schema_usage,
+                 has_schema_privilege('rhema_app', 'public', 'CREATE') AS app_schema_create,
+                 has_table_privilege('rhema_app', '"AquacultureUnit"', 'SELECT') AS app_select,
+                 has_table_privilege('rhema_app', '"AquacultureUnit"', 'INSERT') AS app_insert,
+                 has_table_privilege('rhema_app', '"AquacultureUnit"', 'UPDATE') AS app_update,
+                 has_table_privilege('rhema_app', '"AquacultureUnit"', 'DELETE') AS app_delete;
+          SELECT 'backup_role_privileges',
+                 has_database_privilege('rhema_backup', current_database(), 'CONNECT') AS backup_connect,
+                 has_table_privilege('rhema_backup', '"AquacultureUnit"', 'SELECT') AS backup_select,
+                 has_table_privilege('rhema_backup', '"AquacultureUnit"', 'UPDATE') AS backup_update;
+          SELECT 'migration_role_privileges',
+                 has_database_privilege('rhema_migrator', current_database(), 'CONNECT') AS migrator_connect,
+                 has_schema_privilege('rhema_migrator', 'public', 'USAGE') AS migrator_schema_usage,
+                 has_schema_privilege('rhema_migrator', 'public', 'CREATE') AS migrator_schema_create,
+                 has_table_privilege('rhema_migrator', '"AquacultureUnit"', 'SELECT') AS migrator_select,
+                 has_table_privilege('rhema_migrator', '"AquacultureUnit"', 'UPDATE') AS migrator_update;
           SELECT 'owners', tablename, tableowner
             FROM pg_tables
            WHERE schemaname = 'public'
