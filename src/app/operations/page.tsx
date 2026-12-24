@@ -35,6 +35,7 @@ export default async function OperationsPage({
         <Link href="/operations/canine">🐕 Canine</Link>
         <Link href="/operations/feed">🌾 Feed mill</Link>
         <Link href="/records">🗂 Records</Link>
+        <Link href="/archive">▦ Historical archive</Link>
       </div>
 
       <h2>Follow-ups</h2>

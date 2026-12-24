@@ -8,7 +8,8 @@ const NAV = [
   { href: "/operations", label: "Operations", icon: "☀" },
   { href: "/sales", label: "Sales", icon: "₦" },
   { href: "/finance", label: "Finance", icon: "▤" },
-  { href: "/records", label: "Records", icon: "☰" }
+  { href: "/records", label: "Records", icon: "☰" },
+  { href: "/archive", label: "Archive", icon: "▦" }
 ];
 
 export function AppShell({

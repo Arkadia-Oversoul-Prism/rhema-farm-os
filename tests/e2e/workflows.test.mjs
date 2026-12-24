@@ -1,5 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { ADMIN, MANAGER, TEST_DATABASE_URL, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
 
@@ -1211,4 +1213,327 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
   assert.equal(observation.data.cohortId, cohort.data.id);
   assert.equal(observation.data.pumpRunning, false);
   assert.equal(observation.data.powerAvailable, true);
+});
+
+test("L. database identity diagnostic is ADMIN-only and returns no secrets", async () => {
+  const anonymous = createCookieClient(BASE);
+  const anonymousResponse = await anonymous.request("/api/admin/database-identity");
+  assert.equal(anonymousResponse.status, 401);
+
+  const managerResponse = await manager.request("/api/admin/database-identity");
+  assert.equal(managerResponse.status, 403);
+
+  const adminResponse = await admin.request("/api/admin/database-identity");
+  assert.equal(adminResponse.status, 200);
+  const body = await adminResponse.json();
+  const expectedDatabase = new URL(TEST_DATABASE_URL).pathname.replace(/^\//, "");
+  assert.equal(body.identity.database, expectedDatabase);
+  assert.equal(body.identity.schema, "public");
+  assert.ok(body.identity.role, "the runtime role should be reported");
+  assert.equal(body.databaseMatchesUrl, true);
+  assert.equal(body.connection.provider, "postgres");
+  assert.equal(body.connection.databaseFromUrl, expectedDatabase);
+
+  const serialised = JSON.stringify(body);
+  assert.ok(!serialised.includes("postgresql://"));
+  assert.ok(!serialised.includes("postgres://"));
+  assert.ok(!serialised.includes("rhema_dev_password"));
+  assert.ok(!serialised.toLowerCase().includes("password"));
+});
+
+test("M. historical cycles stay visible but never inflate the active fish total", async () => {
+  const aquaculture = division("AQUA");
+  const stat = (html) => {
+    const match = html.match(/<b>([\d,]+)<\/b>\s*<span>Fish recorded \(active cycles\)<\/span>/);
+    assert.ok(match, "the active fish stat should render");
+    return Number(match[1].replaceAll(",", ""));
+  };
+  const pageText = (html) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+  const baselineResponse = await manager.request("/operations/aquaculture");
+  assert.equal(baselineResponse.status, 200);
+  const baseline = stat(await baselineResponse.text());
+
+  const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  let activeCycle;
+  let closedCycle;
+  let closedCohort;
+  let endedActiveCycle;
+  try {
+    const timedUnit = await prisma.aquacultureUnit.create({
+      data: { divisionId: aquaculture.id, name: "History Total M", type: "POND" }
+    });
+    activeCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Active Cycle M",
+        species: "Catfish",
+        startedAt: new Date("2026-01-01T00:00:00.000Z"),
+        status: "ACTIVE"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: activeCycle.id, label: "Active Cohort M", quantity: 30, currentQuantity: 30 }
+    });
+    closedCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Closed Cycle M",
+        species: "Tilapia",
+        startedAt: new Date("2025-01-01T00:00:00.000Z"),
+        endedAt: new Date("2025-06-01T00:00:00.000Z"),
+        status: "COMPLETED"
+      }
+    });
+    closedCohort = await prisma.fishCohort.create({
+      data: { cycleId: closedCycle.id, label: "Closed Cohort M", quantity: 999, currentQuantity: 999 }
+    });
+    endedActiveCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Ended Active Cycle M",
+        species: "Catfish",
+        startedAt: new Date("2025-09-01T00:00:00.000Z"),
+        endedAt: new Date("2025-10-01T00:00:00.000Z"),
+        status: "ACTIVE"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: endedActiveCycle.id, label: "Ended Active Cohort M", quantity: 7, currentQuantity: 7 }
+    });
+
+    const historyOnlyUnit = await prisma.aquacultureUnit.create({
+      data: { divisionId: aquaculture.id, name: "History Only M", type: "POND" }
+    });
+    const historyOnlyCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: historyOnlyUnit.id,
+        name: "History Only Cycle M",
+        startedAt: new Date("2024-01-01T00:00:00.000Z"),
+        endedAt: new Date("2024-06-01T00:00:00.000Z"),
+        status: "COMPLETED"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: historyOnlyCycle.id, label: "History Only Cohort M", quantity: 40, currentQuantity: 40 }
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  const afterResponse = await manager.request("/operations/aquaculture");
+  assert.equal(afterResponse.status, 200);
+  const html = await afterResponse.text();
+  const visibleText = pageText(html);
+  assert.equal(stat(html) - baseline, 30, "only the active cohort may change the active total");
+
+  assert.ok(visibleText.includes("Active Cycle M"));
+  assert.ok(visibleText.includes("Closed Cycle M"), "completed cycles must be discoverable");
+  assert.ok(visibleText.includes("Historical / planned cycles"));
+  assert.ok(visibleText.includes("Closed Cohort M"));
+  assert.ok(visibleText.includes("historical balance 999"));
+  assert.ok(visibleText.includes("Ended Active Cycle M"), "an ended ACTIVE cycle is historical, not current");
+  assert.ok(visibleText.includes("Ended Active Cohort M"));
+  assert.ok(visibleText.includes("not current stock"));
+  assert.ok(visibleText.includes("No active cycle. 1 historical or planned cycle(s)"));
+  assert.ok(visibleText.includes("History Only Cohort M"));
+  assert.ok(html.includes(`<option value="${activeCycle.id}"`), "active cycles remain selectable for new records");
+  assert.ok(
+    !html.includes(`<option value="${closedCycle.id}"`),
+    "historical cycles must not be offered as write targets"
+  );
+  assert.ok(
+    !html.includes(`<option value="${endedActiveCycle.id}"`),
+    "ended cycles must not be offered as write targets"
+  );
+  assert.ok(
+    !html.includes(`<option value="${closedCohort.id}"`),
+    "historical cohorts must not be offered as write targets"
+  );
+
+  const activeOnly = await manager.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(activeOnly.status, 200);
+  const activeOnlyUnit = activeOnly.data.find((unit) => unit.name === "History Total M");
+  assert.ok(activeOnlyUnit);
+  assert.equal(activeOnlyUnit.cycles.length, 1);
+  assert.equal(activeOnlyUnit.cycles[0].name, "Active Cycle M");
+
+  const withHistory = await manager.json(
+    "GET",
+    `/api/aquaculture/units?divisionId=${aquaculture.id}&includeHistorical=true`
+  );
+  assert.equal(withHistory.status, 200);
+  const historyUnit = withHistory.data.find((unit) => unit.name === "History Total M");
+  assert.ok(historyUnit);
+  assert.equal(historyUnit.cycles.length, 3);
+  assert.deepEqual(
+    historyUnit.cycles.map((cycle) => cycle.name).sort(),
+    ["Active Cycle M", "Closed Cycle M", "Ended Active Cycle M"]
+  );
+});
+
+const FIXTURE_DIR = join(process.cwd(), "tests/fixtures/recon-package");
+
+function packageForm(packageName = "fixture.zip") {
+  const form = new FormData();
+  form.set("packageName", packageName);
+  for (const name of readdirSync(FIXTURE_DIR)) {
+    if (!/\.(csv|md)$/i.test(name)) continue;
+    form.append("files", new File([readFileSync(join(FIXTURE_DIR, name))], name));
+  }
+  return form;
+}
+
+async function parsed(response) {
+  const text = await response.text();
+  return { status: response.status, data: text ? JSON.parse(text) : null };
+}
+
+test("N. governed historical import previews, approves, archives and surfaces records", async () => {
+  const aquaculture = division("AQUA");
+  const beforeUnits = await admin.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(beforeUnits.status, 200);
+  const beforeTotal = beforeUnits.data
+    .flatMap((unit) => unit.cycles.flatMap((cycle) => cycle.cohorts))
+    .reduce((sum, cohort) => sum + cohort.currentQuantity, 0);
+
+  const anonymous = await fetch(`${BASE}/api/historical-import/batches`, {
+    method: "POST",
+    body: packageForm()
+  });
+  assert.equal(anonymous.status, 401);
+
+  const preview = await parsed(
+    await manager.request("/api/historical-import/batches", { method: "POST", body: packageForm() })
+  );
+  assert.equal(preview.status, 201, JSON.stringify(preview.data));
+  const batch = preview.data.batch;
+  assert.equal(batch.recordCount, 79);
+  assert.equal(batch.status, "PREVIEWED");
+
+  const deniedApprove = await parsed(
+    await manager.request(`/api/historical-import/batches/${batch.id}/approve`, { method: "POST" })
+  );
+  assert.equal(deniedApprove.status, 403);
+
+  const approved = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/approve`, { method: "POST" })
+  );
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  assert.equal(approved.data.status, "APPROVED");
+
+  const deniedExecute = await parsed(
+    await manager.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(deniedExecute.status, 403);
+
+  const executed = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(executed.status, 200, JSON.stringify(executed.data));
+  assert.equal(executed.data.accepted, 79);
+
+  const reused = await parsed(
+    await manager.request("/api/historical-import/batches", { method: "POST", body: packageForm() })
+  );
+  assert.equal(reused.status, 200);
+  assert.equal(reused.data.reused, true);
+  assert.equal(reused.data.batch.id, batch.id);
+
+  const reExecuted = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(reExecuted.status, 200);
+  assert.equal(reExecuted.data.alreadyExecuted, true);
+  assert.equal(reExecuted.data.accepted, 0);
+
+  const records = await parsed(await manager.request("/api/historical-import/records?limit=100"));
+  assert.equal(records.status, 200);
+  assert.equal(records.data.length, 79);
+  assert.equal(records.data[0].promotedEntityType, null);
+  assert.equal(records.data[0].sourceFile, "RECON_01_batches_hatch_cycles.csv");
+  assert.equal(records.data[0].sourceRow, 1);
+
+  const archivePackages = await manager.json("GET", "/api/archive/packages");
+  assert.equal(archivePackages.status, 200);
+  assert.ok(archivePackages.data.some((item) => item.id === batch.id && item.status === "EXECUTED"));
+
+  const archivePackage = await manager.json("GET", `/api/archive/packages/${batch.id}`);
+  assert.equal(archivePackage.status, 200);
+  assert.equal(archivePackage.data._count.records, 79);
+  assert.equal(archivePackage.data.datasets.find((item) => item.dataset === "batches")?.count, 10);
+
+  const archiveRows = await manager.json(
+    "GET",
+    `/api/archive/records?batchId=${batch.id}&dataset=batches&limit=100`
+  );
+  assert.equal(archiveRows.status, 200);
+  assert.equal(archiveRows.data.total, 10);
+  assert.equal(archiveRows.data.records[0].reconId, "BAT-001");
+  assert.equal(archiveRows.data.records[0].sourceRow, 1);
+  assert.equal(archiveRows.data.records[0].sourceFile, "RECON_01_batches_hatch_cycles.csv");
+
+  const archiveDetail = await manager.json("GET", `/api/archive/records/${archiveRows.data.records[0].id}`);
+  assert.equal(archiveDetail.status, 200);
+  assert.equal(archiveDetail.data.record.reconId, "BAT-001");
+  assert.ok(archiveDetail.data.audit.some((event) => event.action === "historical_import.execute"));
+
+  const anonymousArchive = await fetch(`${BASE}/api/archive/packages`);
+  assert.equal(anonymousArchive.status, 401);
+  const anonymousArchivePage = await fetch(`${BASE}/archive`, { redirect: "manual" });
+  assert.ok([302, 307].includes(anonymousArchivePage.status));
+
+  const afterUnits = await admin.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(afterUnits.status, 200);
+  const afterTotal = afterUnits.data
+    .flatMap((unit) => unit.cycles.flatMap((cycle) => cycle.cohorts))
+    .reduce((sum, cohort) => sum + cohort.currentQuantity, 0);
+  assert.equal(afterTotal, beforeTotal, "archived reconstructions must not change operational stock");
+
+  const page = await manager.request("/operations/aquaculture");
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes("Historical reconstruction"));
+  assert.ok(html.includes("BAT-001"));
+  assert.ok(html.includes("not current stock"));
+
+  const adminPage = await admin.request("/admin/historical-import");
+  assert.equal(adminPage.status, 200);
+  assert.ok((await adminPage.text()).includes("Preview a reconstruction package"));
+
+  const archivePage = await manager.request(`/archive?packageId=${batch.id}`);
+  assert.equal(archivePage.status, 200);
+  const archiveHtml = await archivePage.text();
+  assert.ok(archiveHtml.includes("Historical archive"));
+  assert.ok(archiveHtml.includes("Reconstructed archive"));
+  assert.ok(archiveHtml.includes("BAT-001"));
+  assert.ok(archiveHtml.includes("not operational"));
+  assert.ok(archiveHtml.includes("Filter"));
+  assert.ok(archiveHtml.includes('name="viewport"'));
+  assert.ok(!archiveHtml.includes("Manage import"), "operations managers do not get admin controls");
+
+  const adminArchivePage = await admin.request(`/archive?packageId=${batch.id}`);
+  assert.equal(adminArchivePage.status, 200);
+  assert.ok((await adminArchivePage.text()).includes("Manage import"));
+
+  const recordPage = await manager.request(`/archive/records/${archiveRows.data.records[0].id}`);
+  assert.equal(recordPage.status, 200);
+  const recordHtml = await recordPage.text();
+  assert.ok(recordHtml.includes("What still requires verification"));
+  assert.ok(recordHtml.includes("Original source values"));
+  assert.ok(recordHtml.includes("Audit history"));
+  assert.ok(recordHtml.includes("RECON_01_batches_hatch_cycles.csv"));
+
+  const eventRows = await manager.json(
+    "GET",
+    `/api/archive/records?batchId=${batch.id}&dataset=events&limit=100`
+  );
+  assert.equal(eventRows.status, 200);
+  const redacted = eventRows.data.records.find((record) => record.reconId === "EVT-009");
+  assert.ok(redacted, "the redacted personal-finance record must remain in the archive");
+  const redactedPage = await manager.request(`/archive/records/${redacted.id}`);
+  assert.equal(redactedPage.status, 200);
+  const redactedHtml = await redactedPage.text();
+  assert.ok(redactedHtml.includes("Personal financial details in this record were redacted"));
+  assert.ok(!redactedHtml.toLowerCase().includes("loan"));
 });

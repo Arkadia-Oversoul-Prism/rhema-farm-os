@@ -1,0 +1,2 @@
+dataset_scope,column_name,meaning,data_type,unit,required,related_entity,origin
+datasets 01-09,recon_id,Synthetic fixture,text,,required,record,derived

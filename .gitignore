@@ -8,3 +8,6 @@ storage/
 next-env.d.ts
 coverage
 .DS_Store
+# Historical reconstruction source packages (never commit raw source)
+Recon.zip
+/Recon/

@@ -94,6 +94,22 @@ enum CycleStatus {
   ABORTED
 }
 
+enum HistoricalImportStatus {
+  PREVIEWED
+  APPROVED
+  EXECUTED
+  REJECTED
+}
+
+enum HistoricalImportClassification {
+  IMPORTABLE_AFTER_CONFIRMATION
+  REQUIRES_MISSING_INFORMATION
+  UNSUPPORTED_BY_CURRENT_SCHEMA
+  CONFLICT_REQUIRES_HUMAN_REVIEW
+  REFERENCE_ONLY
+  NOT_AN_OPERATIONAL_FACT
+}
+
 enum ObservationKind {
   WATER_CHECK
   PUMP_CHECK
@@ -714,6 +730,91 @@ model AquacultureTreatment {
   @@index([unitId, startedAt])
   @@index([cohortId, startedAt])
   @@index([incidentId])
+}
+
+model HistoricalImportBatch {
+  id             String                     @id @default(cuid())
+  sourcePackage  String
+  sourceChecksum String                     @unique
+  status         HistoricalImportStatus     @default(PREVIEWED)
+  sourceFiles    Json
+  counts         Json
+  recordCount    Int
+  createdById    String
+  approvedById   String?
+  approvedAt     DateTime?
+  executedById   String?
+  executedAt     DateTime?
+  createdAt      DateTime                   @default(now())
+  items          HistoricalImportItem[]
+  records        HistoricalReconstructionRecord[]
+
+  @@index([status, createdAt])
+}
+
+model HistoricalImportItem {
+  id                        String                        @id @default(cuid())
+  batchId                   String
+  batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  reconId                   String
+  sourceFile                String?
+  sourceRow                 Int?
+  sourceLine                Int?
+  sourceRowHash             String?
+  dataset                   String
+  recordType                String
+  classification            HistoricalImportClassification
+  importKey                 String
+  potentialDestination      String?
+  humanConfirmationRequired Boolean
+  sourceClass               String
+  confidence                String
+  reconciliationStatus      String
+  reconciliationRef         String?
+  missingFields             Json
+  conflicts                 Json
+  sourceData                Json
+  createdAt                 DateTime                      @default(now())
+
+  @@unique([batchId, reconId])
+  @@index([batchId, classification])
+  @@index([batchId, dataset])
+  @@index([importKey])
+  @@index([sourceFile, sourceRow])
+}
+
+model HistoricalReconstructionRecord {
+  id                        String                        @id @default(cuid())
+  batchId                   String
+  batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  reconId                   String
+  sourceFile                String?
+  sourceRow                 Int?
+  sourceLine                Int?
+  sourceRowHash             String?
+  dataset                   String
+  recordType                String
+  classification            HistoricalImportClassification
+  importKey                 String                        @unique
+  potentialDestination      String?
+  humanConfirmationRequired Boolean
+  sourceClass               String
+  confidence                String
+  reconciliationStatus      String
+  reconciliationRef         String?
+  missingFields             Json
+  conflicts                 Json
+  sourceData                Json
+  promotedEntityType        String?
+  promotedEntityId          String?
+  importedById              String?
+  importedAt                DateTime                      @default(now())
+
+  @@unique([batchId, reconId])
+  @@index([batchId, dataset])
+  @@index([dataset, importedAt])
+  @@index([classification])
+  @@index([sourceFile, sourceRow])
 }
 
 model Supplier {
