@@ -15,6 +15,10 @@ import {
   summariseFeedingByDay
 } from "@/lib/services/aquaculture";
 import {
+  listHistoricalReconstructionRecords,
+  reconstructionSource
+} from "@/lib/services/historical-import";
+import {
   addCohortAction,
   addCycleAction,
   addFeedingAction,
@@ -50,14 +54,16 @@ export default async function AquaculturePage({
   const canWrite = hasCapability(actor, "ops:write");
   const historyFilter = division ? { divisionId: division.id } : {};
 
-  const [rawUnits, incidents, recounts, inspections, feedingEvents, treatments] = await Promise.all([
-    listUnits(actor, division?.id, { includeHistorical: true }),
-    listIncidents(actor),
-    listRecounts(actor, { ...historyFilter, limit: 25 }),
-    listInspections(actor, { ...historyFilter, limit: 25 }),
-    listFeedingEvents(actor, { ...historyFilter, limit: 50 }),
-    listTreatments(actor, { ...historyFilter, limit: 25 })
-  ]);
+  const [rawUnits, incidents, recounts, inspections, feedingEvents, treatments, historicalRecords] =
+    await Promise.all([
+      listUnits(actor, division?.id, { includeHistorical: true }),
+      listIncidents(actor),
+      listRecounts(actor, { ...historyFilter, limit: 25 }),
+      listInspections(actor, { ...historyFilter, limit: 25 }),
+      listFeedingEvents(actor, { ...historyFilter, limit: 50 }),
+      listTreatments(actor, { ...historyFilter, limit: 25 }),
+      listHistoricalReconstructionRecords(actor, { limit: 25 })
+    ]);
 
   const units = rawUnits.map((unit) => {
     const activeCycles = unit.cycles.filter(isActiveCycle);
@@ -252,6 +258,47 @@ export default async function AquaculturePage({
           ) : null}
         </div>
       ))}
+
+      {historicalRecords.length > 0 ? (
+        <>
+          <h2>Historical reconstruction</h2>
+          <div className="card">
+            <p className="muted">
+              Reconstructed Phase 2 records archived for reference. They are not operational stock and do not affect
+              current quantities.
+            </p>
+            <ul className="list">
+              {historicalRecords.map((record) => {
+                const source = reconstructionSource(record);
+                return (
+                  <li key={record.id}>
+                    <div>
+                      <strong>
+                        {record.reconId} · {label(record.dataset)}
+                      </strong>
+                      <div className="muted">
+                        {source.event_date_start || "date unknown"} · {source.quantity || "quantity unknown"}
+                        {source.unit ? ` ${source.unit}` : ""} · {label(record.classification)}
+                      </div>
+                      <div className="muted">{source.description}</div>
+                      <div className="muted">
+                        Source: {label(record.sourceClass)} · confidence {record.confidence} ·{" "}
+                        {label(record.reconciliationStatus)}
+                      </div>
+                    </div>
+                    <span className="badge">not current stock</span>
+                  </li>
+                );
+              })}
+            </ul>
+            {actor.role === "ADMIN" ? (
+              <p className="muted">
+                <a href="/admin/historical-import">Manage historical import</a>
+              </p>
+            ) : null}
+          </div>
+        </>
+      ) : null}
 
       {canWrite ? (
         <>

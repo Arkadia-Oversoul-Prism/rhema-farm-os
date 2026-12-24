@@ -1,0 +1,5 @@
+recon_id,dataset,record_type,item_or_substance,batch_ref_as_stated,pond_ref,event_date_start,event_date_end,date_precision,quantity,unit,quantity_status,description,source_class,source_note,confidence,missing_information,reconciliation_status,reconciliation_ref
+SAL-001,sales,sale,,fixture batch,,2026-01-01,2026-01-01,day,,unit not recorded,unknown,Synthetic fixture record SAL-001,SUPPLIED_BY_PRAISE,Synthetic test fixture; not source data,High,Synthetic fixture,UNRECONCILED,
+SAL-002,sales,sale,,fixture batch,,2026-01-01,2026-01-01,day,,unit not recorded,unknown,Synthetic fixture record SAL-002,SUPPLIED_BY_PRAISE,Synthetic test fixture; not source data,High,Synthetic fixture,UNRECONCILED,
+SAL-003,sales,buyer_outreach,,fixture batch,,2026-01-01,2026-01-01,day,,unit not recorded,unknown,Synthetic fixture record SAL-003,SUPPLIED_BY_PRAISE,Synthetic test fixture; not source data,High,Synthetic fixture,UNRECONCILED,
+SAL-004,sales,customer_channels,,fixture batch,,2026-01-01,2026-01-01,day,,unit not recorded,unknown,Synthetic fixture record SAL-004,SUPPLIED_BY_PRAISE,Synthetic test fixture; not source data,High,Synthetic fixture,UNRECONCILED,

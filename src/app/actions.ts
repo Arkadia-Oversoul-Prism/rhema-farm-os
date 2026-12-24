@@ -14,6 +14,7 @@ import * as feed from "@/lib/services/feed";
 import * as sales from "@/lib/services/sales";
 import * as finance from "@/lib/services/finance";
 import * as assets from "@/lib/services/assets";
+import * as historical from "@/lib/services/historical-import";
 import { createMedia } from "@/lib/services/media";
 import { parseBooleanFlag } from "@/lib/forms";
 
@@ -687,4 +688,52 @@ export async function verifyAssetAction(formData: FormData): Promise<never> {
       note: text(formData, "note")
     })
   );
+}
+
+// --- Historical reconstruction import ----------------------------------------
+
+export async function previewHistoricalImportAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  try {
+    const files = await historical.sourceFilesFromFormData(formData);
+    const result = await historical.previewHistoricalImport(actor, {
+      packageName: text(formData, "packageName") ?? "Recon.zip",
+      files
+    });
+    revalidatePath("/admin/historical-import");
+    revalidatePath("/operations/aquaculture");
+    redirect(`/admin/historical-import?batch=${result.batch.id}&ok=${result.reused ? "reused" : "previewed"}`);
+  } catch (error) {
+    if (isRedirect(error)) throw error;
+    redirect(`/admin/historical-import?error=${encodeURIComponent(message(error))}`);
+  }
+}
+
+export async function approveHistoricalImportAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const batchId = text(formData, "batchId") ?? "";
+  try {
+    await historical.approveHistoricalImport(actor, batchId);
+    revalidatePath("/admin/historical-import");
+    redirect(`/admin/historical-import?batch=${batchId}&ok=approved`);
+  } catch (error) {
+    if (isRedirect(error)) throw error;
+    redirect(`/admin/historical-import?batch=${batchId}&error=${encodeURIComponent(message(error))}`);
+  }
+}
+
+export async function executeHistoricalImportAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const batchId = text(formData, "batchId") ?? "";
+  try {
+    const result = await historical.executeHistoricalImport(actor, batchId);
+    revalidatePath("/admin/historical-import");
+    revalidatePath("/operations/aquaculture");
+    redirect(
+      `/admin/historical-import?batch=${batchId}&ok=executed&accepted=${result.accepted}&skipped=${result.skipped}`
+    );
+  } catch (error) {
+    if (isRedirect(error)) throw error;
+    redirect(`/admin/historical-import?batch=${batchId}&error=${encodeURIComponent(message(error))}`);
+  }
 }

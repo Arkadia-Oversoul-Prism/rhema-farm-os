@@ -1,0 +1,2 @@
+rr_id,category,subject,competing_value_1,source_1,competing_value_2,source_2,affected_recon_ids,status,note
+RR-T01,fixture,synthetic,a,fixture,b,fixture,BAT-001,OPEN,synthetic

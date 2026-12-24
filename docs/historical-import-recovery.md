@@ -1,132 +1,172 @@
-# Historical reconstruction recovery and import readiness
+# Historical reconstruction recovery and governed import
 
-Status: **BLOCKED — source package not present in any resource available to this workspace.**
+Status: **RESOLVED — the Phase 2 package was supplied on 2026-12-24.**
 
-No historical record has been imported, mapped, or invented. The 79 records Praise
-reported cannot be accounted for until the Phase 2 files are supplied.
+All 79 reconstructed records are accounted for. None has been promoted into an
+operational table. The governed import archives every record with its provenance,
+confidence, reconciliation status, missing fields and conflicts intact.
 
-## Expected source package
+## Source package
 
-| # | Expected file | Purpose |
-|---:|---|---|
-| 1 | `RECON_01_batches_hatch_cycles.csv` | Batches, hatch and cycle history |
-| 2 | `RECON_02_farm_operational_events.csv` | Operational event timeline |
-| 3 | `RECON_03_pond_infrastructure_inventory.csv` | Pond and infrastructure inventory |
-| 4 | `RECON_04_water_quality_observations.csv` | Water-quality observations |
-| 5 | `RECON_05_feeding_records.csv` | Feeding history |
-| 6 | `RECON_06_mortality_health_incidents.csv` | Mortality, health and incidents |
-| 7 | `RECON_07_treatments_interventions.csv` | Treatments and interventions |
-| 8 | `RECON_08_feed_purchases_expenditure.csv` | Feed purchases and expenditure |
-| 9 | `RECON_09_harvests_and_sales.csv` | Harvests and sales |
-| 10 | `RECON_10_reconciliation_register.csv` | Reconciliation status |
-| 11 | `RECON_11_relationship_map.csv` | Cross-record relationships |
-| 12 | `RECON_12_data_dictionary.csv` | Field definitions and source tags |
-| 13 | `PHASE2_REPORT.md` | Method, provenance and uncertainty narrative |
-| 14 | `RECON_IMPORT_SAFETY_MAP.csv` | Safety classification for import |
+The package was supplied as `Recon.zip`. It contains 12 CSVs and `PHASE2_REPORT.md` (13 files).
+The raw files are not committed.
 
-## Search performed (read-only)
+- Package SHA-256: `fa958ecb4e55fb97997866b25fdfaf702d0d1df181b8a1707556d4586e758653`
+- Files: 13 (12 `RECON_*` CSVs plus `PHASE2_REPORT.md`)
+- Records: 79
+- Unique reconstruction IDs: 79
+- Operational records eligible for immediate import: 0
+- Records eligible for the historical reconstruction archive: 79
+- Records with personal financial details redacted: 2
 
-| Location | Method | Result |
-|---|---|---|
-| Repository working tree | `git ls-files` filtered for `RECON`/`PHASE2` | No matches |
-| Repository history (all branches) | `git log --all --name-only` filtered | No matches |
-| Workspace, `/root`, `/home`, `/tmp`, `/mnt`, `/data`, `/opt` | `find` for `RECON_*.csv`, `PHASE2_REPORT.md`, `RECON_IMPORT_SAFETY_MAP.csv` | No matches |
-| Repository text | `grep -rilE 'RECON_0|79 reconstructed|PHASE2_REPORT'` excluding build/vendor dirs | No matches |
-| GitHub code search | `search/code q=RECON_01 repo:Arkadia-Oversoul-Prism/rhema-farm-os` | `total_count = 0` |
-| GitHub issues and pull requests | issue/PR search for `RECON`, `reconstruct`, `Dropbox` | No matching items |
-| GitHub Actions artifacts | `actions/artifacts` | Empty |
-| GitHub releases | `releases` | None |
-| Dropbox | No Dropbox credential, CLI session or API token is present in this environment; the backup workflow uses GitHub Actions secrets that are not exposed to this workspace | **Not accessible** |
-
-The previous Phase 2 output folder is not mounted here and no path to it is recorded in
-the repository.
+`RECON_IMPORT_SAFETY_MAP.csv` was not present. The importer derives classification from
+the `source_class`, quantity status, date precision, missing information and
+reconciliation fields in the supplied files, with explicit overrides for the known
+conflict and non-fact records.
 
 ## Record accounting
 
 | Metric | Value |
 |---|---:|
 | Records reported by Praise | 79 |
-| Records recovered | 0 |
-| Records mapped | 0 |
-| Records unaccounted for | 79 |
+| Records recovered | 79 |
+| Records mapped | 79 |
+| Records unaccounted for | 0 |
+| Records written to operational tables | 0 |
+| Records archived with provenance | 79 |
 
-`RECON_IMPORT_MAPPING.csv`, `RECON_IMPORT_EXCEPTIONS.csv` and `RECON_IMPORT_SUMMARY.md`
-have deliberately **not** been generated. Producing them without the source files would
-mean inventing records, dates, quantities or provenance, which is prohibited.
+The mapping artifacts are generated from the supplied files:
 
-## Current schema readiness
+- `docs/recon/RECON_IMPORT_MAPPING.csv` — one row per record, with destination,
+  classification, missing fields, conflicts, confidence and reason.
+- `docs/recon/RECON_IMPORT_EXCEPTIONS.csv` — every record that needs human review,
+  confirmation or a schema decision.
+- `docs/recon/RECON_IMPORT_SUMMARY.md` — counts, source-file checksums and decisions.
 
-Verified against `prisma/schema.prisma` in `main` (`2b59cd6`):
+They are reproducible with:
 
-| Historical need | Current support | Finding |
-|---|---|---|
-| Historical/closed cycles | `AquacultureCycle.status` (`PLANNED`, `ACTIVE`, `COMPLETED`, `ABORTED`) and `endedAt` | Representable |
-| Active vs historical stock | `FishCohort.quantity` and `currentQuantity` are non-null `Int` | Historical balances can be stored, but uncertainty is not representable |
-| Estimated vs verified stock | `AquacultureCohortRecount.method` is `VERIFIED_COUNT` or `ESTIMATED_COUNT` | Estimates can be appended as recounts, but a cohort still requires an exact quantity |
-| Unknown stock | No nullable quantity or stock-basis field | **Cannot be represented safely; unknown cannot be stored as zero** |
-| Zero mortality | `AquacultureInspection.mortalityCount = 0` | Supported explicitly |
-| Water observations | Numeric fields nullable, but units are implicit | Unsafe when the source does not state units |
-| Feeding | `quantity`, `quantityUnit`, `status` | Supported, including `NOT_FED` with reason |
-| Treatments | Explicit dose and concentration units; optional incident link | Supported |
-| Incidents | Optional `cohortId`; media evidence | Supported |
-| Source provenance | No source tag, source reference, confidence or reconciliation fields on operational records | **Missing** |
-| Idempotent import | Per-record `idempotencyKey` on recount/inspection/feeding/treatment | Partial; no package-level import batch |
+```bash
+npm run recon:map -- <directory containing RECON_*.csv and PHASE2_REPORT.md>
+```
 
-### Smallest proposed migration (not applied)
+The script writes metadata only. It never writes raw source rows into the repository.
 
-Only when the files arrive:
+## Personal loan information
 
-1. `HistoricalImportBatch` — `id`, `sourcePackage`, `sourceChecksum`, `status`
-   (`PREVIEWED`, `APPROVED`, `EXECUTED`, `REJECTED`), `approvedById`, `executedById`,
-   `counts` JSON, `createdAt`, `approvedAt`, `executedAt`.
-2. `HistoricalImportRecord` — `id`, `batchId`, `entityType`, `entityId`,
-   `sourceTag`, `sourceRef`, `confidence`, `reconciliationStatus`, `missingFields` JSON,
-   `conflicts` JSON, `transformation` JSON, `importKey` unique.
-3. `FishCohort.stockBasis` — enum `VERIFIED`, `ESTIMATED`, `UNKNOWN`, default
-   `VERIFIED`. This preserves uncertainty without making existing quantities nullable.
-   An `UNKNOWN` cohort may be created only after a human confirms a quantity.
+Two records (`EVT-009` and `EXP-005`) mention personal financing. Their classification and
+existence are preserved, but their descriptions, notes, item names and stated references
+are replaced with a redaction marker before storage. No personal loan information is
+stored in `HistoricalImportItem` or `HistoricalReconstructionRecord`, returned by the
+archive API, or rendered in the operator UI. The mapping register records the redaction.
 
-Reason: adding provenance fields to every operational table would be invasive. A linked
-import ledger preserves provenance once and keeps operational tables unchanged.
+## Why the package is archive-only
 
-## Required human actions
+The Phase 2 report states that the package is a reconstruction, not a set of original
+records. The data also cannot be placed safely into operational tables:
 
-1. Supply the 14 files above, with their original bytes, from the Phase 2 output.
-   A Dropbox shared link is acceptable if it is accessible without embedding credentials
-   in the repository.
-2. State the meaning of every source tag (`[P]`, `[N]`, `[Ph]`, `[D]`, `[R]`, `[U]`),
-   the confidence scale and the reconciliation-status values.
-3. Name the authorized human approver for historical imports and the approval policy.
-4. Provide a least-privilege, read-only observation path for the Neon production branch
-   if production verification is required. Do not place credentials in chat or commits.
-5. Confirm the unit conventions for historical water-quality values before mapping.
+- No record has a confirmed aquaculture unit, pond, cycle or cohort.
+- 65 source records have no quantity or an unknown quantity. Some quantities are ranges.
+- Hatch 1.6 and hatch 1.7 have no initial fry count.
+- Treatments have unknown doses, concentrations, routes or durations.
+- Feed purchases have unknown bag sizes and purchase amounts.
+- Sales have unknown buyers and prices.
+- Several records preserve competing values and attribution conflicts.
+- The farm-name and role conflicts (for example Preeminent vs Rhema, and Praise's role)
+  are preserved, not resolved.
 
-## Current safe next step
+Importing these as operational records would require inventing units, quantities,
+linkages or historical facts. The system therefore archives them and exposes them to
+authorized operators as **not current stock**.
 
-Recover the files first. Do not enter historical values by hand from memory or from the
-brief. Independent software fixes (historical visibility and connection identity) are
-delivered separately in this branch.
+## Classification rules
 
-## Data-to-UI chain: what is verifiable now
+| Classification | Count | Reason |
+|---|---:|---|
+| `REQUIRES_MISSING_INFORMATION` | 39 | Operational record lacks a unit, pond, cycle, cohort or a core value. Archive only until supplied. |
+| `NOT_AN_OPERATIONAL_FACT` | 15 | A plan, target, recommendation, inference or calculation, not an event that occurred. |
+| `REFERENCE_ONLY` | 11 | Infrastructure, identity or background reference. Not a dated operational event. |
+| `UNSUPPORTED_BY_CURRENT_SCHEMA` | 6 | A range estimate or missing unit cannot be represented without inventing a value. |
+| `CONFLICT_REQUIRES_HUMAN_REVIEW` | 4 | Competing values or attribution conflicts need a human decision. |
+| `IMPORTABLE_AFTER_CONFIRMATION` | 4 | A precise event or value whose only missing piece is operational linkage. Still not imported. |
+
+Per-record reasons, missing fields and conflicts are in
+`docs/recon/RECON_IMPORT_MAPPING.csv`. The exceptions register lists the 75 records that
+need confirmation or review.
+
+## Implemented schema
+
+Migration: `prisma/migrations/20261224194724_historical_reconstruction_import`.
+
+- `HistoricalImportBatch` — package name, SHA-256 checksum, status
+  (`PREVIEWED`, `APPROVED`, `EXECUTED`, `REJECTED`), record counts, classification
+  counts, creator, approver, executor and timestamps.
+- `HistoricalImportItem` — one staged row per source record. It preserves the full source
+  row as JSON, plus dataset, record type, source class, confidence, reconciliation
+  status, missing fields and conflicts.
+- `HistoricalReconstructionRecord` — one immutable archive row per executed record. It
+  preserves the same provenance and adds `importKey` (unique), `promotedEntityType`,
+  `promotedEntityId` and `promotedAt`. Promotion is not implemented; the fields exist so
+  a future governed promotion can be audited.
+
+The migration is additive. It creates two enums and three tables with foreign keys and
+indexes. It does not alter or drop existing columns.
+
+## Import workflow
+
+1. **Preview** (`ops:write`): upload the 13 files. The server validates the package
+   checksum, the 19-column layout and the 79-record count. It writes a batch and 79
+   staging items. It does not write operational tables.
+2. **Approve** (`user:manage`, ADMIN): records the approver and moves the batch to
+   `APPROVED`.
+3. **Execute** (`user:manage`, ADMIN): creates the 79 archive rows and marks the batch
+   `EXECUTED`.
+
+The same package checksum cannot be previewed twice. Re-preview returns the existing
+batch. Re-execution is idempotent and reports `alreadyExecuted`. Execution requires
+`APPROVED`; it cannot be reached directly from preview.
+
+Each step writes an audit event in the same transaction:
+`historical_import.preview`, `historical_import.approve`, `historical_import.execute`.
+
+## Interface
+
+- `/admin/historical-import` — ADMIN-only preview, review, approval and execution.
+  It shows package checksum, source-file hashes, classification counts, every staged
+  record, and the batch history.
+- `/operations/aquaculture` — authorized operators see a **Historical reconstruction**
+  section with the archived records, their source, confidence and classification, each
+  labelled **not current stock**. The section does not alter active fish totals or offer
+  the records as write targets.
+- API routes under `/api/historical-import` provide the same workflow for scripts and
+  tests. Authorization is enforced by the service, not by the route.
+
+## Data-to-UI chain
 
 | Stage | Status | Evidence |
 |---|---|---|
-| Recovered source record | **Blocked** | Source files absent (search table above) |
-| Provenance-preserving mapping | **Blocked** | No rows to map; mapping artifacts intentionally not fabricated |
-| Import preview | **Not implemented** | Depends on recovered files and an agreed source schema |
-| Human approval | **Not implemented** | Approver and policy not named |
-| Authenticated application write | Existing authorised service paths | `tests/atomicity/audit.test.ts`, `tests/e2e/workflows.test.mjs` |
-| Database persistence | Verified in the disposable test database | E2E tests K and M create and read records |
-| Aquaculture service query | Verified | `tests/unit/aquaculture-visibility.test.ts`, E2E test M |
-| UI display | Verified | E2E test M |
+| Recovered source record | Complete | 13 files, 79 records, checksum `fa958ecb…` |
+| Provenance-preserving mapping | Complete | `docs/recon/` artifacts, 79/79 accounted for |
+| Import preview | Implemented and tested | Atomicity and E2E import tests |
+| Human approval | Implemented and tested | ADMIN-only approval; role rejection tests |
+| Authenticated application write | Implemented and tested | Archive rows only; operational counts unchanged |
+| Database persistence | Verified in disposable test DB | 79 archive rows; real package check |
+| Aquaculture service query | Verified | Archive list service and E2E test N |
+| UI display | Verified | `/operations/aquaculture` and `/admin/historical-import` E2E assertions |
 
-E2E test M proves that a persisted historical cycle and cohort are returned by the
-service, rendered under **Historical / planned cycles**, excluded from the active fish
-total, labelled **not current stock**, and not offered as write targets. It does not
-prove import approval, because that stage cannot be built without the source package.
+## Required human decisions before any promotion
+
+1. Confirm the unit and pond for each batch and event.
+2. Supply initial fry counts for hatch 1.6 and hatch 1.7.
+3. Supply treatment doses, concentrations, routes and durations.
+4. Supply feed bag sizes, purchase amounts, sale prices and buyers.
+5. Resolve the preserved conflicts in `docs/recon/RECON_IMPORT_EXCEPTIONS.csv`.
+6. Name the authorized approver and the promotion policy.
+
+Promotion is deliberately not implemented. It must be a separate, explicit operation
+that references an approved archive record and an operator-supplied destination.
 
 ## Production safety
 
-No production database was contacted or written to. The only database used for tests was
-the disposable local `rhema_farm_os_test` database. No migration was applied to
-production. No deployment was performed.
+No production database was contacted, migrated or written to. Migration validation and
+the real-package import check used disposable local databases only. No production
+deployment was performed.

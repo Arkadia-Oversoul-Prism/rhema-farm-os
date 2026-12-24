@@ -1,5 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { ADMIN, MANAGER, TEST_DATABASE_URL, createCookieClient, prepareDatabase, startApp, waitForApp } from "./harness.mjs";
 
@@ -1368,4 +1370,103 @@ test("M. historical cycles stay visible but never inflate the active fish total"
     historyUnit.cycles.map((cycle) => cycle.name).sort(),
     ["Active Cycle M", "Closed Cycle M", "Ended Active Cycle M"]
   );
+});
+
+const FIXTURE_DIR = join(process.cwd(), "tests/fixtures/recon-package");
+
+function packageForm(packageName = "fixture.zip") {
+  const form = new FormData();
+  form.set("packageName", packageName);
+  for (const name of readdirSync(FIXTURE_DIR)) {
+    if (!/\.(csv|md)$/i.test(name)) continue;
+    form.append("files", new File([readFileSync(join(FIXTURE_DIR, name))], name));
+  }
+  return form;
+}
+
+async function parsed(response) {
+  const text = await response.text();
+  return { status: response.status, data: text ? JSON.parse(text) : null };
+}
+
+test("N. governed historical import previews, approves, archives and surfaces records", async () => {
+  const aquaculture = division("AQUA");
+  const beforeUnits = await admin.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(beforeUnits.status, 200);
+  const beforeTotal = beforeUnits.data
+    .flatMap((unit) => unit.cycles.flatMap((cycle) => cycle.cohorts))
+    .reduce((sum, cohort) => sum + cohort.currentQuantity, 0);
+
+  const anonymous = await fetch(`${BASE}/api/historical-import/batches`, {
+    method: "POST",
+    body: packageForm()
+  });
+  assert.equal(anonymous.status, 401);
+
+  const preview = await parsed(
+    await manager.request("/api/historical-import/batches", { method: "POST", body: packageForm() })
+  );
+  assert.equal(preview.status, 201, JSON.stringify(preview.data));
+  const batch = preview.data.batch;
+  assert.equal(batch.recordCount, 79);
+  assert.equal(batch.status, "PREVIEWED");
+
+  const deniedApprove = await parsed(
+    await manager.request(`/api/historical-import/batches/${batch.id}/approve`, { method: "POST" })
+  );
+  assert.equal(deniedApprove.status, 403);
+
+  const approved = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/approve`, { method: "POST" })
+  );
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  assert.equal(approved.data.status, "APPROVED");
+
+  const deniedExecute = await parsed(
+    await manager.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(deniedExecute.status, 403);
+
+  const executed = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(executed.status, 200, JSON.stringify(executed.data));
+  assert.equal(executed.data.accepted, 79);
+
+  const reused = await parsed(
+    await manager.request("/api/historical-import/batches", { method: "POST", body: packageForm() })
+  );
+  assert.equal(reused.status, 200);
+  assert.equal(reused.data.reused, true);
+  assert.equal(reused.data.batch.id, batch.id);
+
+  const reExecuted = await parsed(
+    await admin.request(`/api/historical-import/batches/${batch.id}/execute`, { method: "POST" })
+  );
+  assert.equal(reExecuted.status, 200);
+  assert.equal(reExecuted.data.alreadyExecuted, true);
+  assert.equal(reExecuted.data.accepted, 0);
+
+  const records = await parsed(await manager.request("/api/historical-import/records?limit=100"));
+  assert.equal(records.status, 200);
+  assert.equal(records.data.length, 79);
+  assert.equal(records.data[0].promotedEntityType, null);
+
+  const afterUnits = await admin.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(afterUnits.status, 200);
+  const afterTotal = afterUnits.data
+    .flatMap((unit) => unit.cycles.flatMap((cycle) => cycle.cohorts))
+    .reduce((sum, cohort) => sum + cohort.currentQuantity, 0);
+  assert.equal(afterTotal, beforeTotal, "archived reconstructions must not change operational stock");
+
+  const page = await manager.request("/operations/aquaculture");
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes("Historical reconstruction"));
+  assert.ok(html.includes("BAT-001"));
+  assert.ok(html.includes("not current stock"));
+
+  const adminPage = await admin.request("/admin/historical-import");
+  assert.equal(adminPage.status, 200);
+  assert.ok((await adminPage.text()).includes("Preview a reconstruction package"));
 });

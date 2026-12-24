@@ -20,6 +20,17 @@ export default async function AdminPage({
     <AppShell actor={actor} title="Settings" subtitle="Divisions, locations, accounts and access.">
       <Notice ok={ok} error={error} />
 
+      <h2>Historical reconstruction</h2>
+      <div className="card">
+        <p className="muted">
+          Preview, approve and archive the Phase 2 reconstructed records. This path never writes to operational
+          stock, mortality, feeding, treatment or incident tables.
+        </p>
+        <a className="btn" href="/admin/historical-import">
+          Open historical import
+        </a>
+      </div>
+
       <h2>Divisions</h2>
       <div className="card">
         <ul className="list">

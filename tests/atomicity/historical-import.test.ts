@@ -1,0 +1,253 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { prisma } from "../../src/lib/db";
+import * as historical from "../../src/lib/services/historical-import";
+import {
+  analyseReconstructionPackage,
+  type ReconAnalysis,
+  type SourceFile
+} from "../../src/lib/historical-import";
+import type { Actor } from "../../src/lib/permissions";
+
+const FIXTURE_DIR = join(process.cwd(), "tests/fixtures/recon-package");
+const FAILURE_FUNCTION = "rhema_test_fail_import_audit_fn";
+const FAILURE_TRIGGER = "rhema_test_fail_import_audit_trg";
+
+let admin: Actor;
+let manager: Actor;
+let marketing: Actor;
+let analysis: ReconAnalysis;
+let batchId = "";
+
+function files(): SourceFile[] {
+  return readdirSync(FIXTURE_DIR)
+    .filter((name) => /\.(csv|md)$/i.test(name))
+    .map((name) => ({ name, bytes: readFileSync(join(FIXTURE_DIR, name)) }));
+}
+
+async function installAuditFailure() {
+  await prisma.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION ${FAILURE_FUNCTION}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated import audit failure'; END; $$ LANGUAGE plpgsql;`
+  );
+  await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${FAILURE_TRIGGER} ON "AuditEvent";`);
+  await prisma.$executeRawUnsafe(
+    `CREATE TRIGGER ${FAILURE_TRIGGER} BEFORE INSERT ON "AuditEvent" FOR EACH ROW EXECUTE FUNCTION ${FAILURE_FUNCTION}();`
+  );
+}
+
+async function removeAuditFailure() {
+  await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${FAILURE_TRIGGER} ON "AuditEvent";`);
+  await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${FAILURE_FUNCTION}();`);
+}
+
+async function operationalCounts() {
+  return {
+    units: await prisma.aquacultureUnit.count(),
+    cycles: await prisma.aquacultureCycle.count(),
+    cohorts: await prisma.fishCohort.count(),
+    mortality: await prisma.mortalityRecord.count(),
+    observations: await prisma.aquacultureObservation.count(),
+    incidents: await prisma.aquacultureIncident.count(),
+    recounts: await prisma.aquacultureCohortRecount.count(),
+    inspections: await prisma.aquacultureInspection.count(),
+    feeding: await prisma.aquacultureFeedingEvent.count(),
+    treatments: await prisma.aquacultureTreatment.count()
+  };
+}
+
+before(async () => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
+  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
+    env: process.env,
+    stdio: "pipe"
+  });
+
+  const org = await prisma.organisation.create({ data: { name: "Import Test Farm", currency: "NGN" } });
+  const adminUser = await prisma.user.create({
+    data: {
+      orgId: org.id,
+      name: "Import Admin",
+      email: "import-admin@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "ADMIN",
+      canAccessRecipes: true,
+      canAccessFinance: true
+    }
+  });
+  const managerUser = await prisma.user.create({
+    data: {
+      orgId: org.id,
+      name: "Import Manager",
+      email: "import-manager@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "OPERATIONS_MANAGER"
+    }
+  });
+  const marketingUser = await prisma.user.create({
+    data: {
+      orgId: org.id,
+      name: "Import Marketing",
+      email: "import-marketing@test.local",
+      passwordHash: "not-used-in-tests",
+      role: "MARKETING"
+    }
+  });
+
+  admin = {
+    id: adminUser.id,
+    name: adminUser.name,
+    role: "ADMIN",
+    canAccessRecipes: true,
+    canAccessFinance: true
+  };
+  manager = {
+    id: managerUser.id,
+    name: managerUser.name,
+    role: "OPERATIONS_MANAGER",
+    canAccessRecipes: false,
+    canAccessFinance: false
+  };
+  marketing = {
+    id: marketingUser.id,
+    name: marketingUser.name,
+    role: "MARKETING",
+    canAccessRecipes: false,
+    canAccessFinance: false
+  };
+
+  analysis = analyseReconstructionPackage(files());
+});
+
+after(async () => {
+  await removeAuditFailure();
+  await prisma.$disconnect();
+});
+
+test("a failed preview leaves neither batch nor staging items", async () => {
+  await installAuditFailure();
+  await assert.rejects(historical.previewHistoricalImport(manager, { packageName: "fixture.zip", files: files() }));
+  await removeAuditFailure();
+
+  assert.equal(await prisma.historicalImportBatch.count({ where: { sourceChecksum: analysis.sourceChecksum } }), 0);
+  assert.equal(await prisma.historicalImportItem.count(), 0);
+});
+
+test("preview requires ops:write; approval and execution require ADMIN", async () => {
+  await assert.rejects(
+    historical.previewHistoricalImport(marketing, { packageName: "fixture.zip", files: files() }),
+    /permission/i
+  );
+
+  const preview = await historical.previewHistoricalImport(manager, { packageName: "fixture.zip", files: files() });
+  batchId = preview.batch.id;
+  assert.equal(preview.batch.status, "PREVIEWED");
+  assert.equal(preview.batch.recordCount, 79);
+  assert.equal(await prisma.historicalImportItem.count({ where: { batchId } }), 79);
+
+  await assert.rejects(historical.approveHistoricalImport(manager, batchId), /permission/i);
+  await assert.rejects(historical.approveHistoricalImport(marketing, batchId), /permission/i);
+  await assert.rejects(historical.executeHistoricalImport(manager, batchId), /permission/i);
+
+  const approved = await historical.approveHistoricalImport(admin, batchId);
+  assert.equal(approved.status, "APPROVED");
+
+  const audit = await prisma.auditEvent.findFirst({
+    where: { action: "historical_import.approve", entityId: batchId }
+  });
+  assert.ok(audit);
+});
+
+test("the same package is not previewed twice", async () => {
+  const again = await historical.previewHistoricalImport(manager, { packageName: "fixture.zip", files: files() });
+  assert.equal(again.reused, true);
+  assert.equal(again.batch.id, batchId);
+  assert.equal(await prisma.historicalImportItem.count({ where: { batchId } }), 79);
+  assert.equal(await prisma.historicalImportBatch.count({ where: { sourceChecksum: analysis.sourceChecksum } }), 1);
+});
+
+test("execution before approval is rejected", async () => {
+  const modified = files().map((file) =>
+    file.name === "PHASE2_REPORT.md" ? { ...file, bytes: Buffer.from("# modified fixture\n") } : file
+  );
+  const second = await historical.previewHistoricalImport(manager, { packageName: "fixture-2.zip", files: modified });
+  await assert.rejects(historical.executeHistoricalImport(admin, second.batch.id), /approved/i);
+  await prisma.historicalImportBatch.delete({ where: { id: second.batch.id } });
+});
+
+test("a failed execution leaves the batch approved and creates no archive rows", async () => {
+  await installAuditFailure();
+  await assert.rejects(historical.executeHistoricalImport(admin, batchId));
+  await removeAuditFailure();
+
+  assert.equal(await prisma.historicalReconstructionRecord.count(), 0);
+  const batch = await prisma.historicalImportBatch.findUnique({ where: { id: batchId } });
+  assert.equal(batch?.status, "APPROVED");
+});
+
+test("execution archives all 79 records and never touches operational tables", async () => {
+  const beforeCounts = await operationalCounts();
+  const result = await historical.executeHistoricalImport(admin, batchId);
+
+  assert.equal(result.accepted, 79);
+  assert.equal(result.skipped, 0);
+  assert.equal(await prisma.historicalReconstructionRecord.count(), 79);
+  assert.deepEqual(await operationalCounts(), beforeCounts);
+
+  const batch = await prisma.historicalImportBatch.findUnique({ where: { id: batchId } });
+  assert.equal(batch?.status, "EXECUTED");
+
+  const audit = await prisma.auditEvent.findFirst({
+    where: { action: "historical_import.execute", entityId: batchId }
+  });
+  assert.ok(audit);
+});
+
+test("re-execution is idempotent", async () => {
+  const again = await historical.executeHistoricalImport(admin, batchId);
+  assert.equal(again.alreadyExecuted, true);
+  assert.equal(again.accepted, 0);
+  assert.equal(again.skipped, 79);
+  assert.equal(await prisma.historicalReconstructionRecord.count(), 79);
+});
+
+test("archive rows preserve classification, provenance and unknown values", async () => {
+  const importable = await prisma.historicalReconstructionRecord.findUnique({ where: { importKey: "recon:BAT-005" } });
+  assert.equal(importable?.classification, "IMPORTABLE_AFTER_CONFIRMATION");
+  assert.equal(importable?.sourceClass, "SUPPLIED_BY_PRAISE");
+
+  const conflict = await prisma.historicalReconstructionRecord.findUnique({ where: { importKey: "recon:BAT-002" } });
+  assert.equal(conflict?.classification, "CONFLICT_REQUIRES_HUMAN_REVIEW");
+  assert.ok(JSON.stringify(conflict?.conflicts).includes("human review"));
+
+  const unknown = await prisma.historicalReconstructionRecord.findUnique({ where: { importKey: "recon:BAT-003" } });
+  const source = historical.reconstructionSource(unknown!);
+  assert.equal(source.quantity, "");
+  assert.equal(source.quantity_status, "unknown");
+  assert.equal(unknown?.promotedEntityType, null);
+
+  const loanRecord = await prisma.historicalReconstructionRecord.findUnique({
+    where: { importKey: "recon:EVT-009" }
+  });
+  assert.equal(
+    (loanRecord?.sourceData as Record<string, unknown>)._redacted,
+    "personal_financial_information"
+  );
+  assert.ok(!JSON.stringify(loanRecord?.sourceData).toLowerCase().includes("loan"));
+});
+
+test("archive reads require ops:read and reject unknown datasets", async () => {
+  const rows = await historical.listHistoricalReconstructionRecords(manager, { limit: 100 });
+  assert.equal(rows.length, 79);
+
+  const marketingRows = await historical.listHistoricalReconstructionRecords(marketing, { limit: 5 });
+  assert.equal(marketingRows.length, 5);
+
+  await assert.rejects(
+    historical.listHistoricalReconstructionRecords(manager, { dataset: "not-a-dataset" }),
+    /Unknown reconstruction dataset/
+  );
+  await assert.rejects(historical.listHistoricalImportBatches(marketing), /permission/i);
+});
