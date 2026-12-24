@@ -1,0 +1,145 @@
+name: backup-restore-drill
+
+on:
+  push:
+    branches:
+      - chore/backup-restore-drill
+  workflow_dispatch:
+    inputs:
+      backup_name:
+        description: Dropbox backup object name
+        required: false
+        default: rhema-farm-os-postgres-20261224T220523Z.tar.gz.age
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: restore
+          POSTGRES_PASSWORD: restore
+          POSTGRES_DB: restore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U restore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+      DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+      BACKUP_AGE_IDENTITY: ${{ secrets.BACKUP_AGE_IDENTITY }}
+      AGE_IDENTITY: ${{ secrets.AGE_IDENTITY }}
+      BACKUP_NAME: ${{ inputs.backup_name || 'rhema-farm-os-postgres-20261224T220523Z.tar.gz.age' }}
+      PGPASSWORD: restore
+      TARGET_URL: postgresql://restore:restore@127.0.0.1:5432/restore_test
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in DROPBOX_APP_KEY DROPBOX_APP_SECRET DROPBOX_REFRESH_TOKEN; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Required repository secret is missing: $name"
+              exit 1
+            fi
+          done
+          if [ -z "${BACKUP_AGE_IDENTITY:-}" ] && [ -z "${AGE_IDENTITY:-}" ]; then
+            echo "::error::No age identity secret is configured (BACKUP_AGE_IDENTITY or AGE_IDENTITY)."
+            exit 1
+          fi
+          test -n "${BACKUP_NAME:-}" || { echo "::error::BACKUP_NAME is empty"; exit 1; }
+
+      - name: Install PostgreSQL client, age, and post-quantum recipient support
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client age golang-go
+          GOBIN=/usr/local/bin go install filippo.io/age/extra/age-plugin-pq@v1.3.2
+          command -v age
+          command -v age-plugin-pq
+
+      - name: Download the encrypted backup from Dropbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          token_response="$(curl --fail --silent --show-error \
+            --user "$DROPBOX_APP_KEY:$DROPBOX_APP_SECRET" \
+            --data-urlencode grant_type=refresh_token \
+            --data-urlencode "refresh_token=$DROPBOX_REFRESH_TOKEN" \
+            https://api.dropbox.com/oauth2/token)"
+          access_token="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<< "$token_response")"
+          unset token_response
+          dropbox_arg="$(python3 -c 'import json,os; print(json.dumps({"path":"/RhemaFarmOSBackups/"+os.environ["BACKUP_NAME"]},separators=(",",":")))')"
+          mkdir -p "$RUNNER_TEMP/backup"
+          curl --fail --silent --show-error \
+            -X POST https://content.dropboxapi.com/2/files/download \
+            --header "Authorization: Bearer $access_token" \
+            --header "Dropbox-API-Arg: $dropbox_arg" \
+            -o "$RUNNER_TEMP/backup/backup.tar.gz.age"
+          unset access_token dropbox_arg
+          test -s "$RUNNER_TEMP/backup/backup.tar.gz.age"
+          echo "Downloaded encrypted backup object: $BACKUP_NAME"
+
+      - name: Decrypt, checksum, and inspect the backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          identity_value="${BACKUP_AGE_IDENTITY:-${AGE_IDENTITY:-}}"
+          identity_file="$RUNNER_TEMP/age-identity.txt"
+          printf '%s\n' "$identity_value" > "$identity_file"
+          chmod 600 "$identity_file"
+          unset identity_value
+          age -d -i "$identity_file" \
+            -o "$RUNNER_TEMP/backup/backup.tar.gz" \
+            "$RUNNER_TEMP/backup/backup.tar.gz.age"
+          rm -f "$identity_file"
+          mkdir -p "$RUNNER_TEMP/backup/unpacked"
+          tar -xzf "$RUNNER_TEMP/backup/backup.tar.gz" -C "$RUNNER_TEMP/backup/unpacked"
+          (cd "$RUNNER_TEMP/backup/unpacked" && sha256sum --check --strict database.dump.sha256)
+          pg_restore --list "$RUNNER_TEMP/backup/unpacked/database.dump" >/dev/null
+          test -s "$RUNNER_TEMP/backup/unpacked/database.dump"
+          echo "Encrypted archive decrypted; checksum and PostgreSQL archive validation passed."
+
+      - name: Restore into a disposable PostgreSQL service
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -U restore -d restore_test >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          pg_isready -h 127.0.0.1 -U restore -d restore_test
+          pg_restore --no-owner --no-privileges --single-transaction \
+            --dbname="$TARGET_URL" \
+            "$RUNNER_TEMP/backup/unpacked/database.dump"
+          echo "Restore completed into disposable database."
+
+      - name: Verify restored database is usable
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "select 'identity', current_database(), current_user"
+          psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "select 'tables', count(*) from pg_tables where schemaname='public'"
+          psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "select 'migrations', count(*), count(*) filter (where finished_at is null) from _prisma_migrations"
+          psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "select 'rows', (select count(*) from \"AquacultureUnit\"), (select count(*) from \"AquacultureCycle\"), (select count(*) from \"FishCohort\"), (select count(*) from \"AquacultureIncident\"), (select count(*) from \"MortalityRecord\"), (select count(*) from \"User\")"
+          psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -At -F '|' -c \
+            "select 'cohort_column', count(*) from information_schema.columns where table_schema='public' and table_name='AquacultureIncident' and column_name='cohortId'"
+          echo "Restored database passed read-only usability checks."
