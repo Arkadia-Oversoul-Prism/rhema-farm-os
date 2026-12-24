@@ -128,18 +128,65 @@ export async function createUnit(actor: Actor, input: unknown) {
   );
 }
 
-export async function listUnits(actor: Actor, divisionId?: string) {
+export async function listUnits(
+  actor: Actor,
+  divisionId?: string,
+  options: { includeHistorical?: boolean } = {}
+) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
+  const cycleQuery = options.includeHistorical
+    ? {
+        orderBy: { startedAt: "desc" as const },
+        include: { cohorts: { orderBy: { stockedAt: "asc" as const } } }
+      }
+    : { where: { status: "ACTIVE" as const, endedAt: null }, include: { cohorts: true } };
   return prisma.aquacultureUnit.findMany({
     where: divisionId ? { divisionId } : divisionScope(ids),
     orderBy: { name: "asc" },
     include: {
       division: { select: { id: true, name: true } },
-      cycles: { where: { status: "ACTIVE" }, include: { cohorts: true } },
+      cycles: cycleQuery,
       incidents: { where: { status: { not: "RESOLVED" } }, orderBy: { startedAt: "desc" } }
     }
   });
+}
+
+export type CycleStateLike = { status: string; endedAt: Date | string | null };
+
+/** Active means in progress: an ACTIVE status without a recorded end. */
+export function isActiveCycle(cycle: CycleStateLike): boolean {
+  return cycle.status === "ACTIVE" && cycle.endedAt == null;
+}
+
+export type AquacultureUnitSummary = {
+  activeFish: number;
+  activeCycles: number;
+  historicalCycles: number;
+  historicalCohorts: number;
+};
+
+export function summariseAquacultureUnits(
+  units: Array<{ cycles: Array<CycleStateLike & { cohorts: Array<{ currentQuantity: number }> }> }>
+): AquacultureUnitSummary {
+  const summary: AquacultureUnitSummary = {
+    activeFish: 0,
+    activeCycles: 0,
+    historicalCycles: 0,
+    historicalCohorts: 0
+  };
+  for (const unit of units) {
+    for (const cycle of unit.cycles) {
+      if (isActiveCycle(cycle)) {
+        summary.activeCycles += 1;
+        for (const cohort of cycle.cohorts) summary.activeFish += cohort.currentQuantity;
+      } else {
+        summary.historicalCycles += 1;
+        summary.historicalCohorts += cycle.cohorts.length;
+      }
+    }
+  }
+  return summary;
 }
 
 async function loadUnitForWrite(actor: Actor, unitId: string) {

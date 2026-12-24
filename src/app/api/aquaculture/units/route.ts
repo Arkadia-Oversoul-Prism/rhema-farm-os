@@ -4,8 +4,10 @@ import { createUnit, listUnits } from "@/lib/services/aquaculture";
 
 export const GET = route(async (request) => {
   const actor = await requireActor();
-  const divisionId = new URL(request.url).searchParams.get("divisionId") ?? undefined;
-  return json(await listUnits(actor, divisionId));
+  const params = new URL(request.url).searchParams;
+  const divisionId = params.get("divisionId") ?? undefined;
+  const includeHistorical = params.get("includeHistorical") === "true";
+  return json(await listUnits(actor, divisionId, { includeHistorical }));
 });
 
 export const POST = route(async (request) => {

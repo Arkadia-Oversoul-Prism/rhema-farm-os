@@ -4,12 +4,14 @@ import { requirePageActor } from "@/lib/session";
 import { hasCapability } from "@/lib/permissions";
 import { listDivisions } from "@/lib/services/organisation";
 import {
+  isActiveCycle,
   listFeedingEvents,
   listIncidents,
   listInspections,
   listRecounts,
   listTreatments,
   listUnits,
+  summariseAquacultureUnits,
   summariseFeedingByDay
 } from "@/lib/services/aquaculture";
 import {
@@ -48,8 +50,8 @@ export default async function AquaculturePage({
   const canWrite = hasCapability(actor, "ops:write");
   const historyFilter = division ? { divisionId: division.id } : {};
 
-  const [units, incidents, recounts, inspections, feedingEvents, treatments] = await Promise.all([
-    listUnits(actor, division?.id),
+  const [rawUnits, incidents, recounts, inspections, feedingEvents, treatments] = await Promise.all([
+    listUnits(actor, division?.id, { includeHistorical: true }),
     listIncidents(actor),
     listRecounts(actor, { ...historyFilter, limit: 25 }),
     listInspections(actor, { ...historyFilter, limit: 25 }),
@@ -57,12 +59,18 @@ export default async function AquaculturePage({
     listTreatments(actor, { ...historyFilter, limit: 25 })
   ]);
 
+  const units = rawUnits.map((unit) => {
+    const activeCycles = unit.cycles.filter(isActiveCycle);
+    const historicalCycles = unit.cycles.filter((cycle) => !isActiveCycle(cycle));
+    return { ...unit, activeCycles, historicalCycles };
+  });
+  const summary = summariseAquacultureUnits(units);
   const cohorts = units.flatMap((unit) =>
-    unit.cycles.flatMap((cycle) =>
+    unit.activeCycles.flatMap((cycle) =>
       cycle.cohorts.map((cohort) => ({ ...cohort, cycleName: cycle.name, unitName: unit.name }))
     )
   );
-  const totalFish = cohorts.reduce((total, cohort) => total + cohort.currentQuantity, 0);
+  const totalFish = summary.activeFish;
   const openIncidents = incidents.filter((incident) => incident.status !== "RESOLVED");
   const feedTotals = summariseFeedingByDay(feedingEvents);
   const lastInspectionByCohort = new Map<string, (typeof inspections)[number]>();
@@ -94,13 +102,19 @@ export default async function AquaculturePage({
         </div>
         <div className="stat">
           <b>{totalFish.toLocaleString("en-NG")}</b>
-          <span>Fish recorded</span>
+          <span>Fish recorded (active cycles)</span>
         </div>
         <div className="stat">
           <b>{openIncidents.length}</b>
           <span>Unresolved incidents</span>
         </div>
       </div>
+      <p className="muted">
+        Historical and planned cycles stay visible per unit, but their cohorts are excluded from the active fish total.
+        {summary.historicalCohorts > 0
+          ? ` ${summary.historicalCohorts} historical cohort(s) are shown separately.`
+          : ""}
+      </p>
 
       <h2>Unresolved incidents</h2>
       <div className="card">
@@ -165,10 +179,18 @@ export default async function AquaculturePage({
                 {unit.capacity ? ` · capacity ${unit.capacity}` : ""}
               </div>
             </div>
-            <span className="badge">{unit.cycles.length} active cycle(s)</span>
+            <span className="badge">
+              {unit.activeCycles.length} active · {unit.historicalCycles.length} historical/planned
+            </span>
           </div>
-          {unit.cycles.length === 0 ? <p className="empty">No active cycle.</p> : null}
-          {unit.cycles.map((cycle) => (
+          {unit.activeCycles.length === 0 ? (
+            <p className="empty">
+              {unit.historicalCycles.length > 0
+                ? `No active cycle. ${unit.historicalCycles.length} historical or planned cycle(s) are listed below and excluded from current stock.`
+                : "No cycle recorded for this unit."}
+            </p>
+          ) : null}
+          {unit.activeCycles.map((cycle) => (
             <div key={cycle.id} style={{ marginTop: 8 }}>
               <div className="muted">
                 {cycle.name} · {cycle.species} · started {shortDate(cycle.startedAt)}
@@ -198,6 +220,36 @@ export default async function AquaculturePage({
               </ul>
             </div>
           ))}
+          {unit.historicalCycles.length > 0 ? (
+            <details style={{ marginTop: 12 }}>
+              <summary>
+                Historical / planned cycles ({unit.historicalCycles.length}) — excluded from current stock
+              </summary>
+              {unit.historicalCycles.map((cycle) => (
+                <div key={cycle.id} style={{ marginTop: 8 }}>
+                  <div className="muted">
+                    {cycle.name} · {label(cycle.status)} · {cycle.species} · started {shortDate(cycle.startedAt)}
+                    {cycle.endedAt ? ` · ended ${shortDate(cycle.endedAt)}` : ""}
+                  </div>
+                  <ul className="list">
+                    {cycle.cohorts.map((cohort) => (
+                      <li key={cohort.id}>
+                        <div>
+                          <strong>{cohort.label}</strong>
+                          <div className="muted">
+                            {label(cohort.stage)} · historical balance {cohort.currentQuantity} (original{" "}
+                            {cohort.quantity})
+                          </div>
+                        </div>
+                        <span className="badge">not current stock</span>
+                      </li>
+                    ))}
+                    {cycle.cohorts.length === 0 ? <li className="muted">No cohort recorded.</li> : null}
+                  </ul>
+                </div>
+              ))}
+            </details>
+          ) : null}
         </div>
       ))}
 
@@ -274,7 +326,7 @@ export default async function AquaculturePage({
                 <label htmlFor="cohortCycle">Cycle</label>
                 <select id="cohortCycle" name="cycleId" required>
                   {units.flatMap((unit) =>
-                    unit.cycles.map((cycle) => (
+                    unit.activeCycles.map((cycle) => (
                       <option key={cycle.id} value={cycle.id}>
                         {unit.name} — {cycle.name}
                       </option>
@@ -327,7 +379,7 @@ export default async function AquaculturePage({
                     <select id="obsCycle" name="cycleId" defaultValue="">
                       <option value="">All cycles</option>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>
@@ -422,7 +474,7 @@ export default async function AquaculturePage({
                     <label htmlFor="recountCycle">Cycle</label>
                     <select id="recountCycle" name="cycleId" required>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>
@@ -484,7 +536,7 @@ export default async function AquaculturePage({
                     <select id="inspectCycle" name="cycleId" defaultValue="">
                       <option value="">Whole unit</option>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>
@@ -538,7 +590,7 @@ export default async function AquaculturePage({
                     <select id="feedCycle" name="cycleId" defaultValue="">
                       <option value="">Whole unit</option>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>
@@ -610,7 +662,7 @@ export default async function AquaculturePage({
                     <select id="treatCycle" name="cycleId" defaultValue="">
                       <option value="">Whole unit</option>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>
@@ -712,7 +764,7 @@ export default async function AquaculturePage({
                     <select id="incidentCycle" name="cycleId" defaultValue="">
                       <option value="">Whole unit</option>
                       {units.flatMap((unit) =>
-                        unit.cycles.map((cycle) => (
+                        unit.activeCycles.map((cycle) => (
                           <option key={cycle.id} value={cycle.id}>
                             {unit.name} — {cycle.name}
                           </option>

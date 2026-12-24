@@ -1212,3 +1212,160 @@ test("K. aquaculture cohort operations: recount, inspections, feeding, treatment
   assert.equal(observation.data.pumpRunning, false);
   assert.equal(observation.data.powerAvailable, true);
 });
+
+test("L. database identity diagnostic is ADMIN-only and returns no secrets", async () => {
+  const anonymous = createCookieClient(BASE);
+  const anonymousResponse = await anonymous.request("/api/admin/database-identity");
+  assert.equal(anonymousResponse.status, 401);
+
+  const managerResponse = await manager.request("/api/admin/database-identity");
+  assert.equal(managerResponse.status, 403);
+
+  const adminResponse = await admin.request("/api/admin/database-identity");
+  assert.equal(adminResponse.status, 200);
+  const body = await adminResponse.json();
+  const expectedDatabase = new URL(TEST_DATABASE_URL).pathname.replace(/^\//, "");
+  assert.equal(body.identity.database, expectedDatabase);
+  assert.equal(body.identity.schema, "public");
+  assert.ok(body.identity.role, "the runtime role should be reported");
+  assert.equal(body.databaseMatchesUrl, true);
+  assert.equal(body.connection.provider, "postgres");
+  assert.equal(body.connection.databaseFromUrl, expectedDatabase);
+
+  const serialised = JSON.stringify(body);
+  assert.ok(!serialised.includes("postgresql://"));
+  assert.ok(!serialised.includes("postgres://"));
+  assert.ok(!serialised.includes("rhema_dev_password"));
+  assert.ok(!serialised.toLowerCase().includes("password"));
+});
+
+test("M. historical cycles stay visible but never inflate the active fish total", async () => {
+  const aquaculture = division("AQUA");
+  const stat = (html) => {
+    const match = html.match(/<b>([\d,]+)<\/b>\s*<span>Fish recorded \(active cycles\)<\/span>/);
+    assert.ok(match, "the active fish stat should render");
+    return Number(match[1].replaceAll(",", ""));
+  };
+  const pageText = (html) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+  const baselineResponse = await manager.request("/operations/aquaculture");
+  assert.equal(baselineResponse.status, 200);
+  const baseline = stat(await baselineResponse.text());
+
+  const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
+  let activeCycle;
+  let closedCycle;
+  let closedCohort;
+  let endedActiveCycle;
+  try {
+    const timedUnit = await prisma.aquacultureUnit.create({
+      data: { divisionId: aquaculture.id, name: "History Total M", type: "POND" }
+    });
+    activeCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Active Cycle M",
+        species: "Catfish",
+        startedAt: new Date("2026-01-01T00:00:00.000Z"),
+        status: "ACTIVE"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: activeCycle.id, label: "Active Cohort M", quantity: 30, currentQuantity: 30 }
+    });
+    closedCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Closed Cycle M",
+        species: "Tilapia",
+        startedAt: new Date("2025-01-01T00:00:00.000Z"),
+        endedAt: new Date("2025-06-01T00:00:00.000Z"),
+        status: "COMPLETED"
+      }
+    });
+    closedCohort = await prisma.fishCohort.create({
+      data: { cycleId: closedCycle.id, label: "Closed Cohort M", quantity: 999, currentQuantity: 999 }
+    });
+    endedActiveCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: timedUnit.id,
+        name: "Ended Active Cycle M",
+        species: "Catfish",
+        startedAt: new Date("2025-09-01T00:00:00.000Z"),
+        endedAt: new Date("2025-10-01T00:00:00.000Z"),
+        status: "ACTIVE"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: endedActiveCycle.id, label: "Ended Active Cohort M", quantity: 7, currentQuantity: 7 }
+    });
+
+    const historyOnlyUnit = await prisma.aquacultureUnit.create({
+      data: { divisionId: aquaculture.id, name: "History Only M", type: "POND" }
+    });
+    const historyOnlyCycle = await prisma.aquacultureCycle.create({
+      data: {
+        unitId: historyOnlyUnit.id,
+        name: "History Only Cycle M",
+        startedAt: new Date("2024-01-01T00:00:00.000Z"),
+        endedAt: new Date("2024-06-01T00:00:00.000Z"),
+        status: "COMPLETED"
+      }
+    });
+    await prisma.fishCohort.create({
+      data: { cycleId: historyOnlyCycle.id, label: "History Only Cohort M", quantity: 40, currentQuantity: 40 }
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  const afterResponse = await manager.request("/operations/aquaculture");
+  assert.equal(afterResponse.status, 200);
+  const html = await afterResponse.text();
+  const visibleText = pageText(html);
+  assert.equal(stat(html) - baseline, 30, "only the active cohort may change the active total");
+
+  assert.ok(visibleText.includes("Active Cycle M"));
+  assert.ok(visibleText.includes("Closed Cycle M"), "completed cycles must be discoverable");
+  assert.ok(visibleText.includes("Historical / planned cycles"));
+  assert.ok(visibleText.includes("Closed Cohort M"));
+  assert.ok(visibleText.includes("historical balance 999"));
+  assert.ok(visibleText.includes("Ended Active Cycle M"), "an ended ACTIVE cycle is historical, not current");
+  assert.ok(visibleText.includes("Ended Active Cohort M"));
+  assert.ok(visibleText.includes("not current stock"));
+  assert.ok(visibleText.includes("No active cycle. 1 historical or planned cycle(s)"));
+  assert.ok(visibleText.includes("History Only Cohort M"));
+  assert.ok(html.includes(`<option value="${activeCycle.id}"`), "active cycles remain selectable for new records");
+  assert.ok(
+    !html.includes(`<option value="${closedCycle.id}"`),
+    "historical cycles must not be offered as write targets"
+  );
+  assert.ok(
+    !html.includes(`<option value="${endedActiveCycle.id}"`),
+    "ended cycles must not be offered as write targets"
+  );
+  assert.ok(
+    !html.includes(`<option value="${closedCohort.id}"`),
+    "historical cohorts must not be offered as write targets"
+  );
+
+  const activeOnly = await manager.json("GET", `/api/aquaculture/units?divisionId=${aquaculture.id}`);
+  assert.equal(activeOnly.status, 200);
+  const activeOnlyUnit = activeOnly.data.find((unit) => unit.name === "History Total M");
+  assert.ok(activeOnlyUnit);
+  assert.equal(activeOnlyUnit.cycles.length, 1);
+  assert.equal(activeOnlyUnit.cycles[0].name, "Active Cycle M");
+
+  const withHistory = await manager.json(
+    "GET",
+    `/api/aquaculture/units?divisionId=${aquaculture.id}&includeHistorical=true`
+  );
+  assert.equal(withHistory.status, 200);
+  const historyUnit = withHistory.data.find((unit) => unit.name === "History Total M");
+  assert.ok(historyUnit);
+  assert.equal(historyUnit.cycles.length, 3);
+  assert.deepEqual(
+    historyUnit.cycles.map((cycle) => cycle.name).sort(),
+    ["Active Cycle M", "Closed Cycle M", "Ended Active Cycle M"]
+  );
+});
