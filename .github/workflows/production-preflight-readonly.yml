@@ -16,6 +16,7 @@ jobs:
     env:
       BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
       PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+      MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
     steps:
       - name: Validate required secrets
         shell: bash
@@ -24,6 +25,9 @@ jobs:
           if [ -z "${BACKUP_DATABASE_URL:-}" ] && [ -z "${PRODUCTION_DATABASE_URL:-}" ]; then
             echo "::error::Neither BACKUP_DATABASE_URL nor PRODUCTION_DATABASE_URL is configured."
             exit 1
+          fi
+          if [ -z "${MIGRATION_DATABASE_URL:-}" ]; then
+            echo "MIGRATION_DATABASE_URL is not configured; migration-role probe will be skipped."
           fi
 
       - name: Install PostgreSQL client
@@ -105,6 +109,17 @@ jobs:
                  has_schema_privilege(current_user, 'public', 'USAGE') AS schema_usage,
                  has_schema_privilege(current_user, 'public', 'CREATE') AS schema_create,
                  has_database_privilege(current_database(), 'CREATE') AS database_create;
+          SELECT 'role_attributes', rolname, rolsuper, rolcreatedb, rolcreaterole, rolcanlogin
+            FROM pg_roles
+           WHERE rolname = current_user;
+          SELECT 'table_privileges',
+                 has_table_privilege(current_user, '"AquacultureIncident"', 'ALTER') AS incident_alter,
+                 has_table_privilege(current_user, '"AquacultureIncident"', 'UPDATE') AS incident_update,
+                 has_table_privilege(current_user, '"MortalityRecord"', 'ALTER') AS mortality_alter,
+                 pg_has_role(current_user, 'rhema_migrator', 'member') AS migrator_member;
+          SELECT 'schema_owner', nspname, pg_get_userbyid(nspowner)
+            FROM pg_namespace
+           WHERE nspname = 'public';
           SELECT 'owners', tablename, tableowner
             FROM pg_tables
            WHERE schemaname = 'public'
@@ -138,10 +153,6 @@ jobs:
                  (SELECT count(*) FROM "MortalityRecord") AS mortalities,
                  (SELECT count(*) FROM "AquacultureObservation") AS observations,
                  (SELECT count(*) FROM "User") AS users;
-          SELECT 'archive_counts',
-                 (SELECT count(*) FROM "HistoricalImportBatch") AS batches,
-                 (SELECT count(*) FROM "HistoricalImportItem") AS items,
-                 (SELECT count(*) FROM "HistoricalReconstructionRecord") AS records;
           SELECT 'read_only_after', current_setting('transaction_read_only');
           SQL
           }
@@ -149,4 +160,5 @@ jobs:
           probe_failed=0
           run_probe "BACKUP_DATABASE_URL" "${BACKUP_DATABASE_URL:-}" || probe_failed=1
           run_probe "PRODUCTION_DATABASE_URL" "${PRODUCTION_DATABASE_URL:-}" || probe_failed=1
+          run_probe "MIGRATION_DATABASE_URL" "${MIGRATION_DATABASE_URL:-}" || probe_failed=1
           exit "$probe_failed"
