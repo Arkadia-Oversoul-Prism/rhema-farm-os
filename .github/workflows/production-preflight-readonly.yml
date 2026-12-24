@@ -113,14 +113,25 @@ jobs:
             FROM pg_roles
            WHERE rolname = current_user;
           SELECT 'table_privileges',
-                 has_table_privilege(current_user, '"AquacultureIncident"', 'ALTER') AS incident_alter,
+                 has_table_privilege(current_user, '"AquacultureIncident"', 'SELECT') AS incident_select,
                  has_table_privilege(current_user, '"AquacultureIncident"', 'UPDATE') AS incident_update,
-                 has_table_privilege(current_user, '"MortalityRecord"', 'ALTER') AS mortality_alter,
+                 has_table_privilege(current_user, '"MortalityRecord"', 'UPDATE') AS mortality_update,
                  pg_has_role(current_user, 'rhema_migrator', 'member') AS migrator_member;
           SELECT 'schema_owner', nspname, pg_get_userbyid(nspowner)
             FROM pg_namespace
            WHERE nspname = 'public';
           SELECT 'owners', tablename, tableowner
+            FROM pg_tables
+           WHERE schemaname = 'public'
+             AND tablename IN (
+               'AquacultureIncident',
+               'MortalityRecord',
+               'HistoricalImportItem',
+               'HistoricalReconstructionRecord'
+             )
+           ORDER BY tablename;
+          SELECT 'owner_membership', tablename, tableowner,
+                 pg_has_role(current_user, tableowner, 'member') AS can_assume_owner
             FROM pg_tables
            WHERE schemaname = 'public'
              AND tablename IN (
