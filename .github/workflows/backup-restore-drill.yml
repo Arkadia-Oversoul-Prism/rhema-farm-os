@@ -52,10 +52,6 @@ jobs:
               exit 1
             fi
           done
-          if [ -z "${BACKUP_AGE_IDENTITY:-}" ] && [ -z "${AGE_IDENTITY:-}" ]; then
-            echo "::error::No age identity secret is configured (BACKUP_AGE_IDENTITY or AGE_IDENTITY)."
-            exit 1
-          fi
           test -n "${BACKUP_NAME:-}" || { echo "::error::BACKUP_NAME is empty"; exit 1; }
 
       - name: Install PostgreSQL client, age, and post-quantum recipient support
@@ -89,6 +85,8 @@ jobs:
             -o "$RUNNER_TEMP/backup/backup.tar.gz.age"
           unset access_token dropbox_arg
           test -s "$RUNNER_TEMP/backup/backup.tar.gz.age"
+          stat -c 'encrypted_bytes=%s' "$RUNNER_TEMP/backup/backup.tar.gz.age"
+          sha256sum "$RUNNER_TEMP/backup/backup.tar.gz.age"
           echo "Downloaded encrypted backup object: $BACKUP_NAME"
 
       - name: Decrypt, checksum, and inspect the backup
@@ -97,6 +95,10 @@ jobs:
           set -euo pipefail
           umask 077
           identity_value="${BACKUP_AGE_IDENTITY:-${AGE_IDENTITY:-}}"
+          if [ -z "$identity_value" ]; then
+            echo "::error::Backup object downloaded, but no age identity secret is configured; decryption/restore cannot proceed."
+            exit 1
+          fi
           identity_file="$RUNNER_TEMP/age-identity.txt"
           printf '%s\n' "$identity_value" > "$identity_file"
           chmod 600 "$identity_file"
