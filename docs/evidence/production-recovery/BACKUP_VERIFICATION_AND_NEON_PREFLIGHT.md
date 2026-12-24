@@ -41,6 +41,19 @@ Neither `BACKUP_AGE_IDENTITY` nor `AGE_IDENTITY` is present. A follow-up run
 workspace either, so the backup cannot be decrypted or restored from this
 environment.
 
+## 2a. Additional local backup object
+
+A local copy of an older scheduled backup was added to the workspace:
+
+- File: `rhema-farm-os-postgres-20261222T021857Z.tar.gz.age`
+- Size: `25002` bytes
+- SHA-256: `74849fda9d6f70cd47738d3e692bc7b7213fa9c85ac8fba4e2e320ce25101162`
+- Header: `age-encryption.org/v1`
+
+It is a valid age-encrypted container, but it cannot be decrypted without the
+matching private identity. It is not committed to the repository. The fresh
+`20261224T220523Z` object remains the preferred restore candidate.
+
 ## 3. Live Neon preflight
 
 A read-only workflow (`production-preflight-readonly`, run `51675803823`)
