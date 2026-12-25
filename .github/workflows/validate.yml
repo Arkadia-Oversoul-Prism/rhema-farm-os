@@ -46,6 +46,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-16
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Create isolated migration validation database
+        env:
+          PGPASSWORD: rhema
+        run: |
+          psql "postgresql://rhema@localhost:5432/postgres" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rhema_migration_test'
+      - name: Apply and verify every checked-in Prisma migration
+        env:
+          DATABASE_URL: postgresql://rhema:rhema@localhost:5432/rhema_migration_test?schema=public
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate status
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:unit
