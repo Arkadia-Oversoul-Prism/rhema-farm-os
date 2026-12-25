@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "node scripts/production-migrations.mjs && prisma generate && next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "db:migrate": "prisma migrate dev",
