@@ -1163,6 +1163,64 @@ export async function listTreatments(actor: Actor, filter: HistoryFilter = {}) {
   });
 }
 
+export async function listObservations(actor: Actor, filter: HistoryFilter = {}) {
+  await assertHistoryRead(actor, filter);
+  const ids = await visibleDivisionIds(actor);
+  return prisma.aquacultureObservation.findMany({
+    where: {
+      ...(filter.cohortId ? { cohortId: filter.cohortId } : {}),
+      unit: scopeUnitWhere(ids, filter)
+    },
+    orderBy: { observedAt: "desc" },
+    take: historyTake(filter.limit),
+    include: {
+      unit: { select: { id: true, name: true } },
+      cohort: { select: { id: true, label: true } }
+    }
+  });
+}
+
+export async function getUnitDetail(actor: Actor, unitId: string) {
+  const unit = await prisma.aquacultureUnit.findUnique({
+    where: { id: unitId },
+    include: {
+      division: { select: { id: true, name: true } },
+      location: true,
+      cycles: {
+        orderBy: { startedAt: "desc" },
+        include: { cohorts: { orderBy: { stockedAt: "asc" } } }
+      },
+      incidents: {
+        orderBy: { startedAt: "desc" },
+        take: 50,
+        include: { cohort: { select: { id: true, label: true } }, evidence: true }
+      }
+    }
+  });
+  const found = requireFound(unit, "Unit not found.");
+  await assertDivisionAccess(actor, found.divisionId, "READ");
+  return found;
+}
+
+export async function getCohortDetail(actor: Actor, cohortId: string) {
+  const cohort = await prisma.fishCohort.findUnique({
+    where: { id: cohortId },
+    include: {
+      cycle: { include: { unit: { include: { division: { select: { id: true, name: true } } } } } },
+      mortality: { orderBy: { occurredAt: "desc" }, take: 50 },
+      recounts: { orderBy: { recountedAt: "desc" }, take: 50 },
+      inspections: { orderBy: { inspectedAt: "desc" }, take: 50 },
+      feedingEvents: { orderBy: { fedAt: "desc" }, take: 50 },
+      treatments: { orderBy: { startedAt: "desc" }, take: 50, include: { incident: { select: { id: true, type: true } } } },
+      incidents: { orderBy: { startedAt: "desc" }, take: 50, include: { evidence: true } },
+      orderItems: { include: { order: { select: { id: true, orderNumber: true, status: true } } } }
+    }
+  });
+  const found = requireFound(cohort, "Cohort not found.");
+  await assertDivisionAccess(actor, found.cycle.unit.divisionId, "READ");
+  return found;
+}
+
 export type FeedingTotal = { date: string; unit: string; quantity: number };
 
 /** Daily feed totals derived from individual events; quantities stay separated by unit. */

@@ -223,6 +223,8 @@ export async function getAnimal(actor: Actor, animalId: string) {
       healthEvents: { orderBy: { occurredAt: "desc" } },
       movements: { orderBy: { occurredAt: "desc" } },
       litter: true,
+      sire: { select: { id: true, tag: true, name: true } },
+      dam: { select: { id: true, tag: true, name: true } },
       siredOffspring: { select: { id: true, tag: true, name: true } },
       damOffspring: { select: { id: true, tag: true, name: true } },
       orderItems: { include: { order: { select: { id: true, orderNumber: true, status: true } } } }

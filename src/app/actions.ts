@@ -43,6 +43,15 @@ function message(error: unknown): string {
   return "The change could not be saved. Please try again.";
 }
 
+const SAFE_RETURN = /^\/(?:operations|sales|records|finance|archive)(?:\/|$)/;
+
+/** Accepts a return path only inside the application's own record sections. */
+function returnPath(formData: FormData, fallback: string): string {
+  const raw = text(formData, "returnTo");
+  if (raw && SAFE_RETURN.test(raw)) return raw;
+  return fallback;
+}
+
 function isRedirect(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -278,7 +287,7 @@ export async function addGroupAction(formData: FormData): Promise<never> {
 
 export async function addUnitAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.createUnit(actor, {
       divisionId: text(formData, "divisionId"),
       name: text(formData, "name"),
@@ -291,7 +300,7 @@ export async function addUnitAction(formData: FormData): Promise<never> {
 
 export async function addCycleAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.createCycle(actor, {
       unitId: text(formData, "unitId"),
       name: text(formData, "name"),
@@ -305,7 +314,7 @@ export async function addCycleAction(formData: FormData): Promise<never> {
 
 export async function addCohortAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.createCohort(actor, {
       cycleId: text(formData, "cycleId"),
       label: text(formData, "label"),
@@ -319,7 +328,7 @@ export async function addCohortAction(formData: FormData): Promise<never> {
 
 export async function addObservationAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordObservation(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
@@ -338,7 +347,7 @@ export async function addObservationAction(formData: FormData): Promise<never> {
 
 export async function addMortalityAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordMortality(actor, {
       cohortId: text(formData, "cohortId"),
       quantity: number(formData, "quantity"),
@@ -350,7 +359,7 @@ export async function addMortalityAction(formData: FormData): Promise<never> {
 
 export async function addIncidentAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.createIncident(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
@@ -364,7 +373,7 @@ export async function addIncidentAction(formData: FormData): Promise<never> {
 
 export async function resolveIncidentAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.updateIncident(actor, text(formData, "id") ?? "", {
       status: text(formData, "status") ?? "RESOLVED",
       resolutionNotes: text(formData, "resolutionNotes")
@@ -375,14 +384,14 @@ export async function resolveIncidentAction(formData: FormData): Promise<never> 
 export async function addIncidentEvidenceAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
   const file = formData.get("file");
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordIncidentEvidence(actor, text(formData, "id") ?? "", file instanceof File ? file : null)
   );
 }
 
 export async function addRecountAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordCohortRecount(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
@@ -400,7 +409,7 @@ export async function addRecountAction(formData: FormData): Promise<never> {
 
 export async function addInspectionAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordInspection(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
@@ -415,7 +424,7 @@ export async function addInspectionAction(formData: FormData): Promise<never> {
 
 export async function addFeedingAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordFeedingEvent(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),
@@ -434,7 +443,7 @@ export async function addFeedingAction(formData: FormData): Promise<never> {
 
 export async function addTreatmentAction(formData: FormData): Promise<never> {
   const actor = await requireActor();
-  return submit("/operations/aquaculture", () =>
+  return submit(returnPath(formData, "/operations/aquaculture"), () =>
     aqua.recordTreatment(actor, {
       unitId: text(formData, "unitId"),
       cycleId: text(formData, "cycleId"),

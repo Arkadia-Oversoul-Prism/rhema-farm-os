@@ -1244,7 +1244,7 @@ test("L. database identity diagnostic is ADMIN-only and returns no secrets", asy
 test("M. historical cycles stay visible but never inflate the active fish total", async () => {
   const aquaculture = division("AQUA");
   const stat = (html) => {
-    const match = html.match(/<b>([\d,]+)<\/b>\s*<span>Fish recorded \(active cycles\)<\/span>/);
+    const match = html.match(/<span class="label">Fish in active cycles<\/span>\s*<span class="value">([\d,]+)<\/span>/);
     assert.ok(match, "the active fish stat should render");
     return Number(match[1].replaceAll(",", ""));
   };

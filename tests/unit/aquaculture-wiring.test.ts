@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const ACTIONS = readFileSync(path.join(process.cwd(), "src/app/actions.ts"), "utf8");
-const PAGE = readFileSync(path.join(process.cwd(), "src/app/operations/aquaculture/page.tsx"), "utf8");
+const FORMS = readFileSync(path.join(process.cwd(), "src/components/aquaculture/AquacultureForms.tsx"), "utf8");
 
 function actionBlock(name: string): string {
   const start = ACTIONS.indexOf(`export async function ${name}(`);
@@ -14,7 +14,7 @@ function actionBlock(name: string): string {
 }
 
 test("the observation form lets the operator pick a cohort", () => {
-  assert.match(PAGE, /<select id="obsCohort" name="cohortId"/);
+  assert.match(FORMS, /<select id="obsCohort" name="cohortId"/);
 });
 
 test("the observation action passes cohortId through to the service", () => {
@@ -23,8 +23,8 @@ test("the observation action passes cohortId through to the service", () => {
 });
 
 test("the observation form preserves an explicit yes or no for pump and power", () => {
-  assert.match(PAGE, /<select id="obsPump" name="pumpRunning"[\s\S]*?<option value="yes">Yes<\/option>[\s\S]*?<option value="no">No<\/option>/);
-  assert.match(PAGE, /<select id="obsPower" name="powerAvailable"[\s\S]*?<option value="yes">Yes<\/option>[\s\S]*?<option value="no">No<\/option>/);
+  assert.match(FORMS, /<select id="obsPump" name="pumpRunning"[\s\S]*?<option value="yes">Yes<\/option>[\s\S]*?<option value="no">No<\/option>/);
+  assert.match(FORMS, /<select id="obsPower" name="powerAvailable"[\s\S]*?<option value="yes">Yes<\/option>[\s\S]*?<option value="no">No<\/option>/);
 });
 
 test("the flag helper delegates to explicit tri-state parsing", () => {

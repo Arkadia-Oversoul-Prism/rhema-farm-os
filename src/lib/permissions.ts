@@ -52,8 +52,8 @@ const ROLE_CAPABILITIES: Record<Role, Capability[]> = {
 
 export const ROLE_LABELS: Record<Role, string> = {
   ADMIN: "Business Administrator",
-  EXECUTIVE: "Executive",
-  OPERATIONS_MANAGER: "Operations Manager",
+  EXECUTIVE: "Executive oversight",
+  OPERATIONS_MANAGER: "Chief of Operations",
   MARKETING: "Marketing & Customer Administration"
 };
 
