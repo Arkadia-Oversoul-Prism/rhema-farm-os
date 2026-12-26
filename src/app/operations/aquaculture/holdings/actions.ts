@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireActor } from "@/lib/session";
-import { createHoldingsSnapshot } from "@/lib/services/aquaculture-holdings";
+import { createHoldingsSnapshot, verifyHoldingsSnapshot } from "@/lib/services/aquaculture-holdings";
 
 export async function createHoldingsSnapshotAction(formData: FormData) {
   const actor = await requireActor();
@@ -25,4 +25,12 @@ export async function createHoldingsSnapshotAction(formData: FormData) {
   });
   revalidatePath("/operations/aquaculture/holdings");
   redirect("/operations/aquaculture/holdings?ok=Snapshot%20saved%20as%20UNVERIFIED");
+}
+
+export async function verifyHoldingsSnapshotAction(formData: FormData) {
+  const actor = await requireActor();
+  const snapshotId = String(formData.get("snapshotId") ?? "");
+  await verifyHoldingsSnapshot(actor, snapshotId);
+  revalidatePath("/operations/aquaculture/holdings");
+  redirect("/operations/aquaculture/holdings?ok=Snapshot%20verified");
 }
