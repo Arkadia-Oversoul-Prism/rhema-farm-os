@@ -5,7 +5,7 @@ import { requirePageActor } from "@/lib/session";
 import { hasCapability } from "@/lib/permissions";
 import { listDivisions } from "@/lib/services/organisation";
 import { listHoldingsSnapshots } from "@/lib/services/aquaculture-holdings";
-import { createHoldingsSnapshotAction } from "./actions";
+import { createHoldingsSnapshotAction, verifyHoldingsSnapshotAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +21,7 @@ export default async function AquacultureHoldingsPage({ searchParams }: { search
   const divisions = await listDivisions(actor);
   const division = divisions.find((item) => /fish|aqua/i.test(item.name)) ?? divisions[0];
   const snapshots = division ? await listHoldingsSnapshots(actor, division.id) : [];
-  const canWrite = hasCapability(actor, "ops:write");
+  const canWrite = hasCapability(actor, "ops:write");\n  const canVerify = hasCapability(actor, "asset:verify");
   const sample = JSON.stringify([
     { "unitId": "rhema-aqua-pond-06", "state": "PRESENT", "cohortLabel": "Hatch 1.6", "stage": "FINGERLING", "quantity": 1000, "quantityStatus": "ESTIMATED", "notes": "Approximate count from field report." },
     { "unitId": "rhema-aqua-pond-01", "state": "EMPTY" }
@@ -36,11 +36,11 @@ export default async function AquacultureHoldingsPage({ searchParams }: { search
     {snapshots.map((snapshot) => <Section key={snapshot.id} title={new Date(snapshot.asOf).toLocaleDateString("en-NG", { dateStyle: "long" })}
       hint={snapshot.division.name}>
       <p><Badge tone={snapshot.verification === "USER_CONFIRMED" ? "ok" : "warn"}>{snapshot.verification.replaceAll("_", " ")}</Badge>
-        {" "}Source: {String((snapshot.source as { description?: string }).description ?? "Source not specified")}</p>
-      <div className="table-wrap"><table><thead><tr><th>Unit</th><th>State</th><th>Cohort</th><th>Stage</th><th>Quantity</th><th>Notes</th></tr></thead><tbody>
-      {snapshot.holdings.map((holding) => <tr key={holding.id}><td>{holding.unit.name}</td><td>{holding.state}</td><td>{holding.cohort?.label ?? "—"}</td><td>{holding.stage ?? "—"}</td><td>{qty(holding.quantity, holding.quantityStatus)}</td><td>{holding.notes ?? "—"}</td></tr>)}
+        {" "}Source: {String((snapshot.source as { description?: string; file?: string; reportedBy?: string }).description ?? (snapshot.source as { file?: string }).file ?? "Source not specified")} · Reporter: {String((snapshot.source as { reportedBy?: string }).reportedBy ?? "Not recorded")}</p>
+      <div className="table-wrap"><table><thead><tr><th>Unit</th><th>State</th><th>Cohort</th><th>Stage</th><th>Quantity</th><th>Sex composition</th><th>Notes</th></tr></thead><tbody>
+      {snapshot.holdings.map((holding) => <tr key={holding.id}><td>{holding.unit.name}</td><td>{holding.state}</td><td>{holding.cohort?.label ?? "—"}</td><td>{holding.stage ?? "—"}</td><td>{qty(holding.quantity, holding.quantityStatus)}</td><td>{holding.sexComposition ? JSON.stringify(holding.sexComposition) : "—"}</td><td>{holding.notes ?? "—"}</td></tr>)}
       </tbody></table></div>
-      <p className="muted">Recorded {new Date(snapshot.createdAt).toLocaleString("en-NG")} · {snapshot.verifiedBy?.name ? `Verified by ${snapshot.verifiedBy.name}` : "No verifier recorded"}</p>
+      <p className="muted">Recorded {new Date(snapshot.createdAt).toLocaleString("en-NG")} · {snapshot.verifiedBy?.name ? `Verified by ${snapshot.verifiedBy.name}` : "No verifier recorded"}</p>\n      {canVerify && snapshot.verification === "UNVERIFIED" ? <form action={verifyHoldingsSnapshotAction}><input type="hidden" name="snapshotId" value={snapshot.id} /><button className="btn small secondary" type="submit">Confirm this snapshot</button></form> : null}
     </Section>)}
     {canWrite ? <Section title="Record a new snapshot" hint="New snapshots start UNVERIFIED. Estimates remain estimates; only a separate verification workflow should change that status.">
       <form action={createHoldingsSnapshotAction} className="form-grid">
