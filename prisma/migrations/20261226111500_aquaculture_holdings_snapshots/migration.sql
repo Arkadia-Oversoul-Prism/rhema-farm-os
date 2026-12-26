@@ -55,3 +55,8 @@ CREATE INDEX "AquacultureStockCohort_divisionId_idx" ON "AquacultureStockCohort"
 CREATE INDEX "AquacultureHoldingsSnapshot_division_asOf_idx" ON "AquacultureHoldingsSnapshot"("divisionId", "asOf");
 CREATE INDEX "AquacultureHolding_unitId_snapshotId_idx" ON "AquacultureHolding"("unitId", "snapshotId");
 CREATE INDEX "AquacultureHolding_cohortId_idx" ON "AquacultureHolding"("cohortId");
+
+-- The production schema was initially provisioned manually before this migration was registered.
+-- IF NOT EXISTS makes the migration safe against that already-present column while still
+-- creating it on a clean database after the table definition above.
+ALTER TABLE "AquacultureHolding" ADD COLUMN IF NOT EXISTS "stage" TEXT;
