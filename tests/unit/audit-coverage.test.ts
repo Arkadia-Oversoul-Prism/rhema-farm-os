@@ -25,6 +25,8 @@ const EXPECTED_ACTIONS = [
   "aqua.cohort.create",
   "aqua.cycle.create",
   "aqua.feeding.record",
+  "aqua.holdings.snapshot.create",
+  "aqua.holdings.snapshot.verify",
   "aqua.incident.evidence.attach",
   "aqua.incident.open",
   "aqua.incident.update",

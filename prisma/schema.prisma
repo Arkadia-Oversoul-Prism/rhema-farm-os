@@ -87,6 +87,24 @@ enum AquaUnitType {
   HATCHERY
 }
 
+enum AquacultureQuantityStatus {
+  ESTIMATED
+  CONFIRMED
+  UNKNOWN
+}
+
+enum AquacultureHoldingState {
+  PRESENT
+  EMPTY
+  UNKNOWN
+}
+
+enum AquacultureSnapshotVerification {
+  UNVERIFIED
+  USER_CONFIRMED
+  INDEPENDENTLY_VERIFIED
+}
+
 enum CycleStatus {
   PLANNED
   ACTIVE
@@ -254,6 +272,8 @@ model Division {
   breeding    BreedingEvent[]
   litters     Litter[]
   aquaUnits   AquacultureUnit[]
+  aquaStockCohorts AquacultureStockCohort[]
+  aquaHoldingsSnapshots AquacultureHoldingsSnapshot[]
   batches     ProductionBatch[]
   products    Product[]
   orders      Order[]
@@ -302,6 +322,7 @@ model User {
   batches          ProductionBatch[]
   transactions     Transaction[]
   media            Media[]
+  verifiedAquacultureSnapshots AquacultureHoldingsSnapshot[] @relation("AquacultureSnapshotVerifier")
 }
 
 model DivisionAccess {
@@ -528,8 +549,63 @@ model AquacultureUnit {
   inspections AquacultureInspection[]
   feedingEvents AquacultureFeedingEvent[]
   treatments AquacultureTreatment[]
+  holdings AquacultureHolding[]
 
   @@unique([divisionId, name])
+}
+
+
+model AquacultureStockCohort {
+  id         String   @id
+  divisionId String
+  division   Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  label      String
+  species    String   @default("Catfish")
+  stage      String
+  provenance Json
+  createdAt  DateTime @default(now())
+  holdings   AquacultureHolding[]
+
+  @@unique([divisionId, label])
+  @@index([divisionId])
+}
+
+model AquacultureHoldingsSnapshot {
+  id           String @id
+  divisionId   String
+  division     Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  asOf         DateTime
+  verification AquacultureSnapshotVerification @default(UNVERIFIED)
+  source       Json
+  verifiedById String?
+  verifiedBy   User? @relation("AquacultureSnapshotVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt   DateTime?
+  createdAt    DateTime @default(now())
+  holdings     AquacultureHolding[]
+
+  @@unique([divisionId, asOf])
+  @@index([divisionId, asOf])
+}
+
+model AquacultureHolding {
+  id             String @id
+  snapshotId     String
+  snapshot       AquacultureHoldingsSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  unitId         String
+  unit           AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  cohortId       String?
+  cohort         AquacultureStockCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  state          AquacultureHoldingState
+  quantity       Decimal? @db.Decimal(14, 2)
+  quantityStatus AquacultureQuantityStatus @default(UNKNOWN)
+  stage          String?
+  sexComposition Json?
+  notes          String?
+  createdAt      DateTime @default(now())
+
+  @@unique([snapshotId, unitId, cohortId])
+  @@index([unitId, snapshotId])
+  @@index([cohortId])
 }
 
 model AquacultureCycle {

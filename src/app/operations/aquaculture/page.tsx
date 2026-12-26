@@ -120,11 +120,12 @@ export default async function AquaculturePage({
       subtitle="Units, cycles, cohorts, recounts, inspections, feeding, treatments and incidents."
       crumbs={[{ href: "/operations", label: "Operations" }, { label: "Aquaculture" }]}
       actions={
-        canWrite ? (
-          <Link className="btn small" href="#actions">
-            Field actions
-          </Link>
-        ) : undefined
+        <>
+          <Link className="btn small secondary" href="/operations/aquaculture/holdings">Holdings snapshots</Link>
+          {canWrite ? (
+            <Link className="btn small" href="#actions">Field actions</Link>
+          ) : null}
+        </>
       }
     >
       <Notice ok={ok} error={error} />
