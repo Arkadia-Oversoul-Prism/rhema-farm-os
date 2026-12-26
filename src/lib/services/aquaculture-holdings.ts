@@ -110,7 +110,7 @@ export async function createHoldingsSnapshot(actor: Actor, input: unknown) {
           cohortId,
           state: item.state,
           quantity: item.state === "EMPTY" ? new Prisma.Decimal(0) : item.quantity === undefined ? null : new Prisma.Decimal(item.quantity),
-          quantityStatus: item.state === "EMPTY" ? AquacultureQuantityStatus.CONFIRMED : item.quantityStatus,
+          quantityStatus: item.state === "EMPTY" ? AquacultureQuantityStatus.CONFIRMED : item.state === "UNKNOWN" ? AquacultureQuantityStatus.UNKNOWN : item.quantityStatus,
           stage: item.stage,
           sexComposition: item.sexComposition as Prisma.InputJsonValue | undefined,
           notes: item.notes
