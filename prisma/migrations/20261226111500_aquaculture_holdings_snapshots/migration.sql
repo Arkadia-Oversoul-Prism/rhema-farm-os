@@ -35,6 +35,7 @@ CREATE TABLE "AquacultureHolding" (
   "state" "AquacultureHoldingState" NOT NULL,
   "quantity" DECIMAL(14,2),
   "quantityStatus" "AquacultureQuantityStatus" NOT NULL DEFAULT 'UNKNOWN',
+  "stage" TEXT,
   "sexComposition" JSONB,
   "notes" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
