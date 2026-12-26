@@ -124,7 +124,7 @@ export async function createHoldingsSnapshot(actor: Actor, input: unknown) {
     entityType: "AquacultureHoldingsSnapshot",
     entityId: snapshot.id,
     divisionId: snapshot.divisionId,
-    context: { asOf: snapshot.asOf.toISOString(), holdingCount: data.holdings.length, verification: "UNVERIFIED", source: data.source }
+    context: { asOf: snapshot.asOf.toISOString(), holdingCount: data.holdings.length, verification: "UNVERIFIED", source: JSON.parse(JSON.stringify(data.source)) } as Prisma.InputJsonValue
   }));
 }
 
