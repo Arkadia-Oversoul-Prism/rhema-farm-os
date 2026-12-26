@@ -1,11 +1,15 @@
+import Link from "next/link";
 import { AppShell } from "@/components/AppShell";
+import { AnimalDirectory } from "@/components/AnimalDirectory";
+import { Detail } from "@/components/Detail";
 import { Notice } from "@/components/Notice";
+import { Badge, EmptyState, Section } from "@/components/ui";
 import { requirePageActor } from "@/lib/session";
 import { hasCapability } from "@/lib/permissions";
 import { listDivisions } from "@/lib/services/organisation";
 import { listAnimalGroups, listAnimals, listBreedingEvents } from "@/lib/services/animals";
 import { addAnimalAction, addBreedingAction, addGroupAction, addHealthAction, addLitterAction } from "@/app/actions";
-import { label, money, shortDate, today } from "@/lib/format";
+import { label, shortDate, today } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -21,226 +25,197 @@ export default async function RabbitryPage({
   const canWrite = hasCapability(actor, "ops:write");
 
   const [rabbits, groups, breedings] = await Promise.all([
-    listAnimals(actor, { species: "RABBIT", limit: 100 }),
+    listAnimals(actor, { species: "RABBIT", limit: 200 }),
     listAnimalGroups(actor, division?.id),
     listBreedingEvents(actor, division?.id)
   ]);
 
   const available = rabbits.filter((rabbit) => rabbit.status === "AVAILABLE" && rabbit.forSale);
+  const breedingStock = rabbits.filter((rabbit) => rabbit.isBreedingStock);
 
   return (
-    <AppShell actor={actor} title="Rabbitry" subtitle="Individual breeders, litters and group stock.">
+    <AppShell
+      actor={actor}
+      eyebrow="Operations · Rabbitry"
+      title="Rabbitry"
+      subtitle="Individual breeders, grower groups, litters and ownership."
+      crumbs={[{ href: "/operations", label: "Operations" }, { label: "Rabbitry" }]}
+      actions={
+        canWrite ? (
+          <Link className="btn small" href="#register-rabbit">
+            Register a rabbit
+          </Link>
+        ) : undefined
+      }
+    >
       <Notice ok={ok} error={error} />
 
-      <div className="grid three">
-        <div className="stat">
-          <b>{rabbits.length}</b>
-          <span>Rabbits on record</span>
+      <div className="kpi-strip">
+        <div className="kpi">
+          <span className="label">Rabbits on record</span>
+          <span className="value">{rabbits.length}</span>
+          <span className="hint">Individual animals</span>
         </div>
-        <div className="stat">
-          <b>{available.length}</b>
-          <span>Available for sale</span>
+        <div className="kpi">
+          <span className="label">Available for sale</span>
+          <span className="value">{available.length}</span>
+          <span className="hint">Marked for sale and available</span>
         </div>
-        <div className="stat">
-          <b>{groups.reduce((total, group) => total + group.count, 0)}</b>
-          <span>Group stock</span>
+        <div className="kpi">
+          <span className="label">Breeding stock</span>
+          <span className="value">{breedingStock.length}</span>
+          <span className="hint">Breeders kept as individuals</span>
+        </div>
+        <div className="kpi">
+          <span className="label">Group stock</span>
+          <span className="value">{groups.reduce((total, group) => total + group.count, 0)}</span>
+          <span className="hint">{groups.length} group record(s)</span>
         </div>
       </div>
 
-      {canWrite && division ? (
+      <Section title="Rabbits" hint="Open a rabbit for ownership, parentage and health history.">
         <div className="card">
-          <details open>
-            <summary>Register a rabbit</summary>
-            <form action={addAnimalAction}>
-              <input type="hidden" name="returnTo" value="/operations/rabbitry" />
-              <input type="hidden" name="species" value="RABBIT" />
-              <input type="hidden" name="divisionId" value={division.id} />
-              <div className="form-grid two">
-                <div>
-                  <label htmlFor="tag">Tag or ear number</label>
-                  <input id="tag" name="tag" required maxLength={40} />
-                </div>
-                <div>
-                  <label htmlFor="name">Name (optional)</label>
-                  <input id="name" name="name" maxLength={80} />
-                </div>
-                <div>
-                  <label htmlFor="breedName">Breed</label>
-                  <input id="breedName" name="breedName" placeholder="e.g. New Zealand White" maxLength={60} />
-                </div>
-                <div>
-                  <label htmlFor="sex">Sex</label>
-                  <select id="sex" name="sex" defaultValue="UNKNOWN">
-                    <option value="FEMALE">Female</option>
-                    <option value="MALE">Male</option>
-                    <option value="UNKNOWN">Unknown</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="dateOfBirth">Date of birth</label>
-                  <input id="dateOfBirth" name="dateOfBirth" type="date" />
-                </div>
-                <div>
-                  <label htmlFor="status">Status</label>
-                  <select id="status" name="status" defaultValue="AVAILABLE">
-                    <option value="AVAILABLE">Available</option>
-                    <option value="BREEDING">Breeding</option>
-                    <option value="GROWER">Grower</option>
-                    <option value="QUARANTINE">Quarantine</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="price">Price (₦)</label>
-                  <input id="price" name="price" type="number" min={0} step="0.01" inputMode="decimal" />
-                </div>
-                <div>
-                  <label htmlFor="ownerType">Ownership</label>
-                  <select id="ownerType" name="ownerType" defaultValue="UNKNOWN">
-                    <option value="UNKNOWN">Not yet verified</option>
-                    <option value="COMPANY">Company</option>
-                    <option value="INDIVIDUAL">Individual</option>
-                    <option value="FAMILY">Family</option>
-                    <option value="CHURCH">Church</option>
-                    <option value="SHARED">Shared</option>
-                    <option value="RENTAL">Rented</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="ownerName">Owner name</label>
-                  <input id="ownerName" name="ownerName" maxLength={120} />
-                </div>
-                <div>
-                  <label htmlFor="custodianName">Custodian</label>
-                  <input id="custodianName" name="custodianName" maxLength={120} />
-                </div>
-              </div>
-              <label htmlFor="notes">Notes</label>
-              <textarea id="notes" name="notes" />
-              <div className="row" style={{ marginTop: 10 }}>
-                <label style={{ margin: 0 }}>
-                  <input type="checkbox" name="forSale" style={{ width: "auto", marginRight: 6 }} /> Available for sale
-                </label>
-                <label style={{ margin: 0 }}>
-                  <input type="checkbox" name="isBreedingStock" style={{ width: "auto", marginRight: 6 }} /> Breeding stock
-                </label>
-              </div>
-              <button className="btn" type="submit" style={{ marginTop: 12 }}>
-                Save rabbit
-              </button>
-            </form>
-          </details>
+          <AnimalDirectory animals={rabbits} emptyTitle="No rabbit recorded yet" />
         </div>
-      ) : null}
+      </Section>
 
-      <h2>Rabbits</h2>
-      <div className="card scroll">
-        {rabbits.length === 0 ? (
-          <p className="empty">No rabbits recorded yet.</p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Tag</th>
-                <th>Breed</th>
-                <th>Sex</th>
-                <th>Status</th>
-                <th>Owner</th>
-                <th>Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rabbits.map((rabbit) => (
-                <tr key={rabbit.id}>
-                  <td>
-                    <strong>{rabbit.tag}</strong>
-                    {rabbit.name ? <div className="muted">{rabbit.name}</div> : null}
-                  </td>
-                  <td>{rabbit.breed?.name ?? "—"}</td>
-                  <td>{label(rabbit.sex)}</td>
-                  <td>
-                    <span className={rabbit.status === "AVAILABLE" ? "badge ok" : "badge"}>{label(rabbit.status)}</span>
-                  </td>
-                  <td>
-                    {label(rabbit.ownerType)}
-                    {rabbit.ownerName ? <div className="muted">{rabbit.ownerName}</div> : null}
-                  </td>
-                  <td>{rabbit.price ? money(rabbit.price.toString()) : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <h2>Group stock</h2>
-      <div className="card">
-        {groups.length === 0 ? <p className="empty">No group stock recorded.</p> : null}
-        {groups.map((group) => (
-          <div className="spread" key={group.id} style={{ padding: "6px 0" }}>
-            <div>
-              <strong>{group.label}</strong>
-              <div className="muted">
-                {group.count} animals · {group.division.name}
+      <Section title="Group stock" hint="Groups are grower stock, not individual animals.">
+        <div className="card">
+          {groups.length === 0 ? <p className="empty">No group stock recorded.</p> : null}
+          {groups.map((group) => (
+            <div className="spread" key={group.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--line)" }}>
+              <div>
+                <span className="title">{group.label}</span>
+                <div className="muted">
+                  {group.count} animals · {group.division.name}
+                  {group.avgWeightKg ? ` · avg ${Number(group.avgWeightKg)} kg` : ""}
+                </div>
+              </div>
+              <div className="row">
+                {group.availableForSale ? <Badge tone="ok">for sale</Badge> : <Badge tone="outline">not for sale</Badge>}
+                {group.pricePerUnit ? <Badge tone="brass">₦{Number(group.pricePerUnit).toLocaleString("en-NG")}</Badge> : null}
               </div>
             </div>
-            <span className={group.availableForSale ? "badge ok" : "badge"}>
-              {group.availableForSale ? "for sale" : "not for sale"}
-            </span>
-          </div>
-        ))}
-        {canWrite && division ? (
-          <details>
-            <summary>Add group stock</summary>
-            <form action={addGroupAction}>
-              <input type="hidden" name="returnTo" value="/operations/rabbitry" />
-              <input type="hidden" name="species" value="RABBIT" />
-              <input type="hidden" name="divisionId" value={division.id} />
-              <label htmlFor="label">Group label</label>
-              <input id="label" name="label" required maxLength={80} />
-              <div className="form-grid two">
-                <div>
-                  <label htmlFor="count">Number of animals</label>
-                  <input id="count" name="count" type="number" min={0} required />
-                </div>
-                <div>
-                  <label htmlFor="avgWeightKg">Average weight (kg)</label>
-                  <input id="avgWeightKg" name="avgWeightKg" type="number" min={0} step="0.01" />
-                </div>
-              </div>
-              <label htmlFor="pricePerUnit">Price per animal (₦)</label>
-              <input id="pricePerUnit" name="pricePerUnit" type="number" min={0} step="0.01" />
-              <label style={{ marginTop: 10 }}>
-                <input type="checkbox" name="availableForSale" style={{ width: "auto", marginRight: 6 }} /> Available for sale
-              </label>
-              <button className="btn" type="submit" style={{ marginTop: 12 }}>
-                Save group
-              </button>
-            </form>
-          </details>
-        ) : null}
-      </div>
-
-      <h2>Breeding and litters</h2>
-      <div className="card">
-        {breedings.length === 0 ? <p className="empty">No breeding events recorded.</p> : null}
-        <ul className="list">
-          {breedings.map((event) => (
-            <li key={event.id}>
-              <div>
-                <strong>{label(event.status)}</strong>
-                <div className="muted">
-                  {shortDate(event.occurredAt)} · {event.litters.length} litter(s)
-                </div>
-              </div>
-              <span className="badge">{event.species}</span>
-            </li>
           ))}
-        </ul>
 
-        {canWrite && division ? (
-          <>
-            <details>
-              <summary>Record a breeding event</summary>
+          {canWrite && division ? (
+            <Detail id="group-stock" summary="Add group stock">
+              <form action={addGroupAction}>
+                <input type="hidden" name="returnTo" value="/operations/rabbitry" />
+                <input type="hidden" name="species" value="RABBIT" />
+                <input type="hidden" name="divisionId" value={division.id} />
+                <label htmlFor="label">Group label</label>
+                <input id="label" name="label" required maxLength={80} />
+                <div className="form-grid two">
+                  <div>
+                    <label htmlFor="count">Number of animals</label>
+                    <input id="count" name="count" type="number" min={0} required inputMode="numeric" />
+                  </div>
+                  <div>
+                    <label htmlFor="avgWeightKg">Average weight (kg)</label>
+                    <input id="avgWeightKg" name="avgWeightKg" type="number" min={0} step="0.01" inputMode="decimal" />
+                  </div>
+                </div>
+                <label htmlFor="pricePerUnit">Price per animal (₦)</label>
+                <input id="pricePerUnit" name="pricePerUnit" type="number" min={0} step="0.01" inputMode="decimal" />
+                <div className="check-row">
+                  <label>
+                    <input type="checkbox" name="availableForSale" /> Available for sale
+                  </label>
+                </div>
+                <button className="btn" type="submit">
+                  Save group
+                </button>
+              </form>
+            </Detail>
+          ) : null}
+        </div>
+      </Section>
+
+      {canWrite && division ? (
+        <Section title="Register and record">
+          <div className="card">
+            <Detail id="register-rabbit" summary="Register a rabbit" defaultOpen>
+              <form action={addAnimalAction}>
+                <input type="hidden" name="returnTo" value="/operations/rabbitry" />
+                <input type="hidden" name="species" value="RABBIT" />
+                <input type="hidden" name="divisionId" value={division.id} />
+                <div className="form-grid two">
+                  <div>
+                    <label htmlFor="tag">Tag or ear number</label>
+                    <input id="tag" name="tag" required maxLength={40} />
+                  </div>
+                  <div>
+                    <label htmlFor="name">Name (optional)</label>
+                    <input id="name" name="name" maxLength={80} />
+                  </div>
+                  <div>
+                    <label htmlFor="breedName">Breed</label>
+                    <input id="breedName" name="breedName" placeholder="e.g. New Zealand White" maxLength={60} />
+                  </div>
+                  <div>
+                    <label htmlFor="sex">Sex</label>
+                    <select id="sex" name="sex" defaultValue="UNKNOWN">
+                      <option value="FEMALE">Female</option>
+                      <option value="MALE">Male</option>
+                      <option value="UNKNOWN">Unknown</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="dateOfBirth">Date of birth</label>
+                    <input id="dateOfBirth" name="dateOfBirth" type="date" />
+                  </div>
+                  <div>
+                    <label htmlFor="status">Status</label>
+                    <select id="status" name="status" defaultValue="AVAILABLE">
+                      <option value="AVAILABLE">Available</option>
+                      <option value="BREEDING">Breeding</option>
+                      <option value="GROWER">Grower</option>
+                      <option value="QUARANTINE">Quarantine</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="price">Price (₦)</label>
+                    <input id="price" name="price" type="number" min={0} step="0.01" inputMode="decimal" />
+                  </div>
+                  <div>
+                    <label htmlFor="ownerType">Ownership</label>
+                    <select id="ownerType" name="ownerType" defaultValue="UNKNOWN">
+                      <option value="UNKNOWN">Not yet verified</option>
+                      <option value="COMPANY">Company</option>
+                      <option value="INDIVIDUAL">Individual</option>
+                      <option value="FAMILY">Family</option>
+                      <option value="CHURCH">Church</option>
+                      <option value="SHARED">Shared</option>
+                      <option value="RENTAL">Rented</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="ownerName">Owner name</label>
+                    <input id="ownerName" name="ownerName" maxLength={120} />
+                  </div>
+                  <div>
+                    <label htmlFor="custodianName">Custodian</label>
+                    <input id="custodianName" name="custodianName" maxLength={120} />
+                  </div>
+                </div>
+                <label htmlFor="notes">Notes</label>
+                <textarea id="notes" name="notes" />
+                <div className="check-row">
+                  <label>
+                    <input type="checkbox" name="forSale" /> Available for sale
+                  </label>
+                  <label>
+                    <input type="checkbox" name="isBreedingStock" /> Breeding stock
+                  </label>
+                </div>
+                <button className="btn" type="submit">
+                  Save rabbit
+                </button>
+              </form>
+            </Detail>
+
+            <Detail id="rabbitry-breeding" summary="Record a breeding event">
               <form action={addBreedingAction}>
                 <input type="hidden" name="returnTo" value="/operations/rabbitry" />
                 <input type="hidden" name="species" value="RABBIT" />
@@ -287,10 +262,9 @@ export default async function RabbitryPage({
                   Save breeding event
                 </button>
               </form>
-            </details>
+            </Detail>
 
-            <details>
-              <summary>Record a litter</summary>
+            <Detail id="rabbitry-litter" summary="Record a litter">
               <form action={addLitterAction}>
                 <input type="hidden" name="returnTo" value="/operations/rabbitry" />
                 <input type="hidden" name="divisionId" value={division.id} />
@@ -312,29 +286,28 @@ export default async function RabbitryPage({
                   </div>
                   <div>
                     <label htmlFor="totalBorn">Total born</label>
-                    <input id="totalBorn" name="totalBorn" type="number" min={1} required />
+                    <input id="totalBorn" name="totalBorn" type="number" min={1} required inputMode="numeric" />
                   </div>
                   <div>
                     <label htmlFor="bornAlive">Born alive</label>
-                    <input id="bornAlive" name="bornAlive" type="number" min={0} required />
+                    <input id="bornAlive" name="bornAlive" type="number" min={0} required inputMode="numeric" />
                   </div>
                   <div>
                     <label htmlFor="stillborn">Stillborn</label>
-                    <input id="stillborn" name="stillborn" type="number" min={0} />
+                    <input id="stillborn" name="stillborn" type="number" min={0} inputMode="numeric" />
                   </div>
                   <div>
                     <label htmlFor="weaned">Weaned</label>
-                    <input id="weaned" name="weaned" type="number" min={0} />
+                    <input id="weaned" name="weaned" type="number" min={0} inputMode="numeric" />
                   </div>
                 </div>
                 <button className="btn" type="submit" style={{ marginTop: 12 }}>
                   Save litter
                 </button>
               </form>
-            </details>
+            </Detail>
 
-            <details>
-              <summary>Record a health event</summary>
+            <Detail id="rabbitry-health" summary="Record a health event">
               <form action={addHealthAction}>
                 <input type="hidden" name="returnTo" value="/operations/rabbitry" />
                 <label htmlFor="healthAnimal">Rabbit</label>
@@ -369,10 +342,32 @@ export default async function RabbitryPage({
                   Save health event
                 </button>
               </form>
-            </details>
-          </>
-        ) : null}
-      </div>
+            </Detail>
+          </div>
+        </Section>
+      ) : null}
+
+      <Section title="Breeding and litters">
+        <div className="card">
+          {breedings.length === 0 ? (
+            <EmptyState title="No breeding event recorded">Mating, pregnancy and litter records will appear here.</EmptyState>
+          ) : (
+            <ul className="list">
+              {breedings.map((event) => (
+                <li key={event.id}>
+                  <div>
+                    <span className="title">{label(event.status)}</span>
+                    <div className="muted">
+                      {shortDate(event.occurredAt)} · {event.litters.length} litter(s)
+                    </div>
+                  </div>
+                  <Badge tone="info">{label(event.species)}</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Section>
     </AppShell>
   );
 }

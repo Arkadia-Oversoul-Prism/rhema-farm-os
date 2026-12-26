@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AppShell } from "@/components/AppShell";
 import { requirePageActor } from "@/lib/session";
 import { hasCapability } from "@/lib/permissions";
+import { Section } from "@/components/ui";
 import { label, shortDate } from "@/lib/format";
 import {
   getArchivePackage,
@@ -23,6 +24,15 @@ type ArchiveSearch = {
 };
 
 const PAGE_SIZE = 50;
+
+const GOVERNANCE_CLASSIFICATIONS: Array<{ value: string; label: string; note: string }> = [
+  { value: "IMPORTABLE_AFTER_CONFIRMATION", label: "Importable after confirmation", note: "Still requires record-specific human confirmation" },
+  { value: "REQUIRES_MISSING_INFORMATION", label: "Requires missing information", note: "Pond, count, date or other facts are not known" },
+  { value: "UNSUPPORTED_BY_CURRENT_SCHEMA", label: "Unsupported by current schema", note: "No operational model can hold this yet" },
+  { value: "CONFLICT_REQUIRES_HUMAN_REVIEW", label: "Conflict, human review", note: "Sources disagree; preserved as recorded" },
+  { value: "REFERENCE_ONLY", label: "Reference only", note: "Useful evidence, not an operational fact" },
+  { value: "NOT_AN_OPERATIONAL_FACT", label: "Not an operational fact", note: "Narrative, summary or non-operational material" }
+];
 
 function statusClass(status: string): string {
   if (status === "EXECUTED") return "badge ok";
@@ -87,6 +97,8 @@ export default async function ArchivePage({
   return (
     <AppShell
       actor={actor}
+      eyebrow="Archive"
+      crumbs={[{ label: "Archive" }]}
       title="Historical archive"
       subtitle="Reconstructed Phase 2 records, preserved with their source and uncertainty."
     >
@@ -95,6 +107,31 @@ export default async function ArchivePage({
         reconciliation material. They are not verified stock, mortality, feeding, treatment,
         financial or incident records, and they never change operational totals.
       </div>
+
+      {selected ? (
+        <Section title="Governance summary" hint="Why these records are not operational stock.">
+          <div className="grid three">
+            {GOVERNANCE_CLASSIFICATIONS.map((item) => {
+              const count = selected.classifications.find((row) => row.classification === item.value)?.count ?? 0;
+              return (
+                <div className="card" key={item.value} style={{ margin: 0 }}>
+                  <div className="muted-sm">{item.label}</div>
+                  <div style={{ fontFamily: "var(--font-display)", fontSize: 26, color: "var(--forest-900)" }}>{count}</div>
+                  <div className="muted">{item.note}</div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="notice-band">
+            <span className="ico" aria-hidden="true">◈</span>
+            <div>
+              <strong>Zero records are eligible for immediate operational import.</strong> The only permitted path is
+              Preview → ADMIN approval → ADMIN execution, and execution writes archive rows only. It never creates or
+              alters fish cohorts, mortality, observations, feeding events, treatments or incidents.
+            </div>
+          </div>
+        </Section>
+      ) : null}
 
       <h2>Packages</h2>
       {packages.length === 0 ? (

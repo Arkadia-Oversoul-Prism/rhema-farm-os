@@ -10,7 +10,8 @@ export function shortDate(date: Date | string | null | undefined): string {
 }
 
 export function label(value: string): string {
-  return value.replaceAll("_", " ").toLowerCase();
+  const text = value.replaceAll("_", " ").toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export function today(): string {

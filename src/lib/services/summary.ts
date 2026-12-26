@@ -30,8 +30,26 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       prisma.aquacultureUnit.findMany({ where: scope, select: { id: true, name: true, type: true, division: { select: { name: true } } } }),
       prisma.aquacultureCycle.count({ where: { status: "ACTIVE", ...(divisionId ? { unit: { divisionId } } : ids === null ? {} : { unit: { divisionId: { in: ids } } }) } }),
       prisma.fishCohort.findMany({
-        where: divisionId ? { cycle: { unit: { divisionId } } } : ids === null ? {} : { cycle: { unit: { divisionId: { in: ids } } } },
-        select: { label: true, currentQuantity: true, stage: true, cycle: { select: { name: true, unit: { select: { name: true } } } } }
+        // Current stock means cohorts inside a cycle that is still running. Historical,
+        // planned, completed and aborted cycles keep their balances but never count as
+        // current fish.
+        where: {
+          cycle: {
+            status: "ACTIVE",
+            endedAt: null,
+            ...(divisionId
+              ? { unit: { divisionId } }
+              : ids === null
+                ? {}
+                : { unit: { divisionId: { in: ids } } })
+          }
+        },
+        select: {
+          label: true,
+          currentQuantity: true,
+          stage: true,
+          cycle: { select: { name: true, status: true, endedAt: true, unit: { select: { name: true } } } }
+        }
       }),
       prisma.aquacultureIncident.findMany({
         where: {
