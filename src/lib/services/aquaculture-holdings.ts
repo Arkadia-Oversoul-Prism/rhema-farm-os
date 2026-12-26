@@ -133,3 +133,28 @@ export async function getLatestHoldingsSnapshot(actor: Actor, divisionId: string
   const rows = await listHoldingsSnapshots(actor, divisionId);
   return rows[0] ?? null;
 }
+
+export async function verifyHoldingsSnapshot(actor: Actor, snapshotId: string) {
+  if (!hasCapability(actor, "asset:verify")) throw new ApiError(403, "You are not allowed to verify holdings snapshots.");
+  const snapshot = await prisma.aquacultureHoldingsSnapshot.findUnique({ where: { id: snapshotId } });
+  if (!snapshot) throw new ApiError(404, "Holdings snapshot not found.");
+  await assertDivisionAccess(actor, snapshot.divisionId, "READ");
+  if (snapshot.verification !== AquacultureSnapshotVerification.UNVERIFIED) {
+    throw new ApiError(409, "Only unverified snapshots can be verified.");
+  }
+  return withAudit(async (tx) => tx.aquacultureHoldingsSnapshot.update({
+    where: { id: snapshotId },
+    data: {
+      verification: AquacultureSnapshotVerification.USER_CONFIRMED,
+      verifiedById: actor.id,
+      verifiedAt: new Date()
+    }
+  }), (updated) => ({
+    actorId: actor.id,
+    action: "aqua.holdings.snapshot.verify",
+    entityType: "AquacultureHoldingsSnapshot",
+    entityId: updated.id,
+    divisionId: updated.divisionId,
+    context: { verification: "USER_CONFIRMED", verifiedAt: updated.verifiedAt?.toISOString() }
+  }));
+}
