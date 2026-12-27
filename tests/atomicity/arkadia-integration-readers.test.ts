@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { prisma } from "../../src/lib/db";
 import { discover, type ArkadiaPlatformPort } from "../../src/lib/integration/arkadia/discovery";
 import { prismaFarmReadPort } from "../../src/lib/integration/arkadia/repository";
@@ -72,7 +73,22 @@ const ENABLED: ArkadiaInstallation = {
   state: "ENABLED"
 };
 
+/**
+ * The suite's other files create the schema as a side effect of their own
+ * `migrate reset`; this file sorts before them, so it must not inherit that
+ * side effect — it applies the checked-in migrations when the database is empty.
+ */
+async function ensureSchema() {
+  const [row] = await prisma.$queryRawUnsafe<{ present: boolean }[]>(
+    `SELECT to_regclass('public."Organisation"') IS NOT NULL AS "present"`
+  );
+  if (row?.present) return;
+  execFileSync("npx", ["prisma", "migrate", "deploy"], { env: process.env, stdio: "pipe" });
+}
+
 before(async () => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
+  await ensureSchema();
   await prisma.organisation.create({ data: { id: ORG, name: `Rhema Farms ${tag}` } });
   await prisma.division.createMany({
     data: [
