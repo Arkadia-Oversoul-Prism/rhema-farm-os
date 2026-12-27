@@ -286,6 +286,35 @@ model Division {
   @@unique([orgId, code])
 }
 
+enum FacilityType {
+  LAND_PARCEL
+  ZONE
+  POND
+  HUTCHERY
+  KENNEL
+  SHED
+  FEED_MILL
+  STORE
+  OFFICE
+  OTHER
+}
+
+enum FacilityStatus {
+  OPERATIONAL
+  UNDER_MAINTENANCE
+  DECOMMISSIONED
+}
+
+enum MaintenanceKind {
+  INSPECTION
+  REPAIR
+  UPGRADE
+  CLEANING
+}
+
+/// A place records can be attached to. Land parcels and structures are the same
+/// register on purpose: a pond is both a facility and an aquaculture unit's
+/// location, so a second register would duplicate the site inventory.
 model Location {
   id         String   @id @default(cuid())
   divisionId String
@@ -294,13 +323,50 @@ model Location {
   kind       String   @default("FARM")
   notes      String?
   createdAt  DateTime @default(now())
-  assets     Asset[]
-  animals    Animal[]
-  groups     AnimalGroup[]
-  units      AquacultureUnit[]
-  reports    DailyReport[]
+
+  // Land and facility attributes. Every one is nullable because an unrecorded
+  // extent is unknown, not zero, and must never be reported as a measurement.
+  facilityType    FacilityType?
+  status          FacilityStatus @default(OPERATIONAL)
+  areaHectares    Decimal?       @db.Decimal(12, 4)
+  nominalCapacity Int?
+  capacityUnit    String?
+
+  parentId String?
+  parent   Location?  @relation("FacilityHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children Location[] @relation("FacilityHierarchy")
+
+  assets      Asset[]
+  animals     Animal[]
+  groups      AnimalGroup[]
+  units       AquacultureUnit[]
+  reports     DailyReport[]
+  maintenance FacilityMaintenance[]
 
   @@unique([divisionId, name])
+  @@index([parentId])
+  @@index([divisionId, facilityType])
+}
+
+/// Maintenance and inspection history for a facility. Records enter PENDING and
+/// only a management decision can confirm them, so a field note cannot become
+/// verified infrastructure truth by being written down.
+model FacilityMaintenance {
+  id           String             @id @default(cuid())
+  locationId   String
+  location     Location           @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  kind         MaintenanceKind
+  performedAt  DateTime
+  summary      String
+  verification VerificationStatus @default(PENDING)
+  sourceRef    String?
+  recordedById String?
+  decidedById  String?
+  decidedAt    DateTime?
+  createdAt    DateTime           @default(now())
+
+  @@index([locationId, performedAt])
+  @@index([verification])
 }
 
 model User {
