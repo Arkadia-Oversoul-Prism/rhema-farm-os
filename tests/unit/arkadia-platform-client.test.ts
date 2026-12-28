@@ -76,15 +76,16 @@ before(async () => {
       return;
     }
     if (path === `${PLATFORM}/organisation-workspaces/ws-none/product-installations/${PRODUCT}`) {
-      // A 404 here is an answer ("not installed"), not an outage.
-      json(res, 404, { detail: { code: "PRODUCT_NOT_INSTALLED" } });
+      // A 404 here is an answer ("not installed"), not an outage. The body is the
+      // CONTRACT-02 §6 envelope the platform actually serves.
+      json(res, 404, { error: { code: "NOT_FOUND", message: "Resource not found.", request_id: "REQ-srv" } });
       return;
     }
-    if (path === `${PLATFORM}/denied`) {
-      json(res, 403, { detail: { code: "workspace_forbidden" } });
+    if (path === `${PLATFORM}/organisation-workspaces/ws-denied/product-installations/${PRODUCT}`) {
+      json(res, 403, { error: { code: "workspace_forbidden", message: "Denied.", request_id: "REQ-srv" } });
       return;
     }
-    json(res, 500, { detail: "unexpected" });
+    json(res, 500, { error: { code: "INTERNAL_ERROR", message: "Unexpected.", request_id: "REQ-srv" } });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -130,6 +131,15 @@ describe("platform client over real HTTP", () => {
     assert.equal(result.ok, true);
     if (!result.ok) return;
     assert.equal(result.data, null);
+  });
+
+  test("a served CONTRACT-02 section 6 failure keeps its machine code", async () => {
+    const client = createArkadiaClient({ baseUrl });
+    const result = await client.getInstallation("t", "ws-denied", PRODUCT);
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.status, 403);
+    assert.equal(result.platform_code, "workspace_forbidden");
   });
 
   test("workspace listing distinguishes personal from organisational", async () => {
@@ -216,15 +226,51 @@ describe("platform client failure matrix (no response shape is a success by acci
       [400, "PLATFORM_REJECTED"]
     ];
     for (const [status, code] of cases) {
-      const result = await client(
-        fakeFetcher(() => new Response(JSON.stringify({ detail: { code: "platform_code_x" } }), { status }))
-      ).getIdentity("t");
+      const body = { error: { code: "platform_code_x", message: "m", request_id: "REQ-x" } };
+      const result = await client(fakeFetcher(() => new Response(JSON.stringify(body), { status }))).getIdentity("t");
       assert.equal(result.ok, false);
       if (result.ok) return;
       assert.equal(result.code, code);
       assert.equal(result.status, status);
       assert.equal(result.platform_code, "platform_code_x");
     }
+  });
+
+  test("reads the machine code at the CONTRACT-02 section 6 path", async () => {
+    const body = {
+      error: { code: "workspace_suspended", message: "Workspace is suspended.", request_id: "REQ-abc" }
+    };
+    const result = await client(fakeFetcher(() => new Response(JSON.stringify(body), { status: 409 }))).getIdentity(
+      "t"
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    // The status still classifies the failure; the contract path supplies the code.
+    assert.equal(result.code, "PLATFORM_CONFLICT");
+    assert.equal(result.platform_code, "workspace_suspended");
+  });
+
+  test("the contract path wins over a legacy detail body", async () => {
+    const body = {
+      error: { code: "envelope_code", message: "m", request_id: "REQ-x" },
+      detail: { code: "legacy_code" }
+    };
+    const result = await client(fakeFetcher(() => new Response(JSON.stringify(body), { status: 403 }))).getIdentity(
+      "t"
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.platform_code, "envelope_code");
+  });
+
+  test("still reads a pre-envelope deployment's detail body", async () => {
+    const body = { detail: { code: "legacy_code" } };
+    const result = await client(fakeFetcher(() => new Response(JSON.stringify(body), { status: 403 }))).getIdentity(
+      "t"
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.platform_code, "legacy_code");
   });
 
   test("an aborted request is a timeout and a transport error is unreachable", async () => {

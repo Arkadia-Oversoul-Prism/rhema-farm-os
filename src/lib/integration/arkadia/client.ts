@@ -81,9 +81,21 @@ function statusToCode(status: number): ArkadiaFailureCode {
   }
 }
 
-/** Reads only the machine code out of the platform error envelope. */
+/**
+ * Reads only the machine code out of the platform error envelope.
+ *
+ * CONTRACT-02 §6 fixes one shape, `{"error": {"code", ...}}`, and the platform
+ * serves nothing else. The `detail` shapes below are read afterwards for a
+ * deployment that predates the envelope, so the contract path is consulted
+ * first and a legacy body cannot mask a compliant one.
+ */
 function readErrorEnvelope(body: unknown): string | null {
   if (!body || typeof body !== "object") return null;
+  const error = (body as { error?: unknown }).error;
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+  }
   const detail = (body as { detail?: unknown }).detail;
   if (detail && typeof detail === "object") {
     const code = (detail as { code?: unknown }).code;
