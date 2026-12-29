@@ -60,6 +60,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:unit
+      - run: npm run test:acceptance
       - run: npm run test:atomic
       - run: npm run test:e2e
       - run: npm run test:backup
