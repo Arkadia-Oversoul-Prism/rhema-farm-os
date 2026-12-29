@@ -99,6 +99,11 @@ export default async function OperationsPage({
           <span className="t">Farm shop</span>
           <span className="d">Orders, payments and delivery.</span>
         </Link>
+        <Link href="/operations/facilities">
+          <span className="ico" aria-hidden="true">07</span>
+          <span className="t">Land &amp; facilities</span>
+          <span className="d">The site register and the work recorded against it.</span>
+        </Link>
       </div>
 
       <Section

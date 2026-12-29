@@ -15,6 +15,7 @@ import * as sales from "@/lib/services/sales";
 import * as finance from "@/lib/services/finance";
 import * as assets from "@/lib/services/assets";
 import * as historical from "@/lib/services/historical-import";
+import * as facilities from "@/lib/services/facilities";
 import { createMedia } from "@/lib/services/media";
 import { parseBooleanFlag } from "@/lib/forms";
 
@@ -745,4 +746,63 @@ export async function executeHistoricalImportAction(formData: FormData): Promise
     if (isRedirect(error)) throw error;
     redirect(`/admin/historical-import?batch=${batchId}&error=${encodeURIComponent(message(error))}`);
   }
+}
+
+// --- Land and facilities ----------------------------------------------------
+
+export async function addFacilityAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const divisionId = text(formData, "divisionId") ?? "";
+  return submit("/operations/facilities", () =>
+    facilities.createFacility(actor, divisionId, {
+      name: text(formData, "name"),
+      facilityType: text(formData, "facilityType"),
+      parentId: text(formData, "parentId"),
+      areaHectares: number(formData, "areaHectares"),
+      nominalCapacity: number(formData, "nominalCapacity"),
+      capacityUnit: text(formData, "capacityUnit"),
+      notes: text(formData, "notes")
+    })
+  );
+}
+
+export async function updateFacilityAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const facilityId = text(formData, "facilityId") ?? "";
+  const status = text(formData, "status");
+  const parentId = text(formData, "parentId");
+  return submit("/operations/facilities", () =>
+    facilities.updateFacility(actor, facilityId, {
+      status,
+      parentId: parentId === undefined ? undefined : parentId,
+      areaHectares: number(formData, "areaHectares"),
+      nominalCapacity: number(formData, "nominalCapacity"),
+      capacityUnit: text(formData, "capacityUnit")
+    })
+  );
+}
+
+export async function recordFacilityMaintenanceAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const facilityId = text(formData, "facilityId") ?? "";
+  return submit("/operations/facilities", () =>
+    facilities.recordFacilityMaintenance(actor, facilityId, {
+      kind: text(formData, "kind"),
+      performedAt: text(formData, "performedAt"),
+      summary: text(formData, "summary"),
+      sourceRef: text(formData, "sourceRef")
+    })
+  );
+}
+
+export async function decideFacilityMaintenanceAction(formData: FormData): Promise<never> {
+  const actor = await requireActor();
+  const facilityId = text(formData, "facilityId") ?? "";
+  const maintenanceId = text(formData, "maintenanceId") ?? "";
+  return submit("/operations/facilities", () =>
+    facilities.decideFacilityMaintenance(actor, facilityId, maintenanceId, {
+      verification: text(formData, "verification"),
+      evidenceRef: text(formData, "evidenceRef")
+    })
+  );
 }
