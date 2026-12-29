@@ -204,11 +204,23 @@ function proofPort(actorEmail: string): FarmReadPort {
     return filtered.slice(0, scope.limit);
   };
 
+  /**
+   * A division is not scoped by a `divisionId` column — it is scoped by its own
+   * id, and the production reader (`repository.ts`) returns active rows only.
+   * Mirroring both keeps the stand-in from reporting a division the real reader
+   * would withhold. An empty scope stays empty rather than widening to "all".
+   */
+  const divisionsInScope = (scope: FarmScope): FarmDivision[] =>
+    DIVISIONS.filter(
+      (division) =>
+        division.isActive && (scope.divisionIds === null || scope.divisionIds.includes(division.id))
+    ).slice(0, scope.limit);
+
   return {
     findActorByVerifiedEmail: async (email) => (email === actorEmail ? actor : null),
     findActorById: async (id) => (id === actor.id ? actor : null),
     readOrganisation: async (orgId) => (orgId === ORG_ID ? ORGANISATION : null),
-    readDivisions: async (scope) => inScope(DIVISIONS, { ...scope, divisionIds: scope.divisionIds }),
+    readDivisions: async (scope) => divisionsInScope(scope),
     readProductions: async (scope) => inScope(PRODUCTIONS, scope),
     readTasks: async (scope) =>
       TASKS.filter((task) => scope.divisionIds === null || scope.divisionIds.includes(task.divisionId)).slice(
@@ -283,7 +295,7 @@ async function main() {
   }
 
   console.log(`[proof] contract version ${outcome.data.contract_version} (read_only=${outcome.data.read_only})`);
-  console.log(`[proof] subject ${outcome.data.identity.subject_ref} (${outcome.data.identity.provider})`);
+  console.log(`[proof] subject ${outcome.data.claim.subject_ref} (${outcome.data.claim.provider})`);
   console.log(
     `[proof] workspace ${outcome.data.workspace.workspace_id} ` +
       `installation=${outcome.data.workspace.installation_state} ` +
