@@ -315,3 +315,51 @@ describe("platform client failure matrix (no response shape is a success by acci
     assert.deepEqual(reads.sort(), ["getIdentity", "getInstallation", "getJson", "listWorkspaces"]);
   });
 });
+
+describe("the CONTRACT-02 section 6 paths are declared, not restated", () => {
+  test("the contract module declares the envelope and correlation paths", async () => {
+    const contract = await import("../../src/lib/integration/arkadia/contract");
+    assert.deepEqual([...contract.ARKADIA_ERROR_ENVELOPE_PATH], ["error", "code"]);
+    assert.deepEqual([...contract.ARKADIA_ERROR_REQUEST_ID_PATH], ["error", "request_id"]);
+  });
+
+  test("the reader walks the path it is given rather than a hard-coded shape", async () => {
+    const { readDeclaredPath } = await import("../../src/lib/integration/arkadia/client");
+    const body = { error: { code: "envelope_code", request_id: "REQ-1" }, detail: { code: "legacy_code" } };
+    assert.equal(readDeclaredPath(body, ["error", "code"]), "envelope_code");
+    assert.equal(readDeclaredPath(body, ["detail", "code"]), "legacy_code");
+    assert.equal(readDeclaredPath(body, ["error", "request_id"]), "REQ-1");
+    // A path that resolves to a container or to nothing is a miss, not a code.
+    assert.equal(readDeclaredPath(body, ["error"]), null);
+    assert.equal(readDeclaredPath(body, ["error", "missing"]), null);
+    assert.equal(readDeclaredPath(null, ["error", "code"]), null);
+    assert.equal(readDeclaredPath({ error: { code: "" } }, ["error", "code"]), null);
+  });
+
+  test("a failure without a correlation header still carries the envelope's request id", async () => {
+    const body = { error: { code: "workspace_suspended", message: "m", request_id: "REQ-body" } };
+    const result = await createArkadiaClient({
+      baseUrl: "https://platform.example",
+      requestId: () => "REQ-sent",
+      fetcher: fakeFetcher(() => new Response(JSON.stringify(body), { status: 409 }))
+    }).getIdentity("t");
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.platform_code, "workspace_suspended");
+    assert.equal(result.request_id, "REQ-body");
+  });
+
+  test("a header correlation id wins over the body's", async () => {
+    const body = { error: { code: "workspace_suspended", message: "m", request_id: "REQ-body" } };
+    const result = await createArkadiaClient({
+      baseUrl: "https://platform.example",
+      requestId: () => "REQ-sent",
+      fetcher: fakeFetcher(
+        () => new Response(JSON.stringify(body), { status: 409, headers: { "x-request-id": "REQ-header" } })
+      )
+    }).getIdentity("t");
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.request_id, "REQ-header");
+  });
+});

@@ -11,6 +11,8 @@
 import {
   ARKADIA_CONTRACT_VERSION,
   ARKADIA_CONTRACT_VERSION_HEADER,
+  ARKADIA_ERROR_ENVELOPE_PATH,
+  ARKADIA_ERROR_REQUEST_ID_PATH,
   ARKADIA_MAX_RESPONSE_BYTES,
   ARKADIA_PLATFORM_PATH,
   ARKADIA_REQUEST_ID_HEADER,
@@ -82,20 +84,34 @@ function statusToCode(status: number): ArkadiaFailureCode {
 }
 
 /**
+ * Walk a key path the contract module declares. A path that does not resolve to
+ * a non-empty string yields null, so an unreadable envelope is a miss rather
+ * than an empty code.
+ */
+export function readDeclaredPath(body: unknown, path: readonly string[]): string | null {
+  let current: unknown = body;
+  for (const key of path) {
+    if (!isRecord(current)) return null;
+    current = current[key];
+  }
+  return asString(current);
+}
+
+/**
  * Reads only the machine code out of the platform error envelope.
  *
  * CONTRACT-02 §6 fixes one shape, `{"error": {"code", ...}}`, and the platform
- * serves nothing else. The `detail` shapes below are read afterwards for a
- * deployment that predates the envelope, so the contract path is consulted
- * first and a legacy body cannot mask a compliant one.
+ * serves nothing else. The path comes from the contract module rather than from
+ * a literal here, so the dependency this client has on that shape is stated
+ * once. The `detail` shapes below are read afterwards for a deployment that
+ * predates the envelope, so a legacy body cannot mask a compliant one.
  */
 function readErrorEnvelope(body: unknown): string | null {
+  const declared = readDeclaredPath(body, ARKADIA_ERROR_ENVELOPE_PATH);
+  if (declared !== null) return declared;
+  // A deployment that predates the envelope is still readable, but only after
+  // the contract path has missed: a legacy body must not mask a compliant one.
   if (!body || typeof body !== "object") return null;
-  const error = (body as { error?: unknown }).error;
-  if (error && typeof error === "object") {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-  }
   const detail = (body as { detail?: unknown }).detail;
   if (detail && typeof detail === "object") {
     const code = (detail as { code?: unknown }).code;
@@ -186,21 +202,24 @@ export class ArkadiaPlatformClient {
       clearTimeout(timer);
     }
 
-    const echoedRequestId = response.headers.get(ARKADIA_REQUEST_ID_HEADER) ?? requestId;
+    const echoedRequestId = response.headers.get(ARKADIA_REQUEST_ID_HEADER);
 
     if (!response.ok) {
-      // An error body is read for its machine code only; a body we cannot parse
-      // must not upgrade or downgrade the status-derived failure.
+      // An error body is read for its machine code and correlation id only; a
+      // body we cannot parse must not upgrade or downgrade the status failure.
       let platformCode: string | null = null;
+      let bodyRequestId: string | null = null;
       try {
-        platformCode = readErrorEnvelope(await response.json());
+        const body: unknown = await response.json();
+        platformCode = readErrorEnvelope(body);
+        bodyRequestId = readDeclaredPath(body, ARKADIA_ERROR_REQUEST_ID_PATH);
       } catch {
         platformCode = null;
       }
       return platformFailure(statusToCode(response.status), {
         status: response.status,
         platformCode,
-        requestId: echoedRequestId
+        requestId: echoedRequestId ?? bodyRequestId ?? requestId
       });
     }
 

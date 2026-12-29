@@ -46,6 +46,17 @@ export const ARKADIA_INSTALLATION_STATES = ["ENABLED", "SUSPENDED", "REVOKED"] a
 export type ArkadiaInstallationState = (typeof ARKADIA_INSTALLATION_STATES)[number];
 
 /**
+ * CONTRACT-02 §6: the platform serves exactly one failure body,
+ * `{"error": {"code", "message", "request_id"}}`. The client walks this path
+ * instead of restating the shape, and the path is declared here so the adapter's
+ * conformance manifest is derived from this module rather than typed beside it.
+ */
+export const ARKADIA_ERROR_ENVELOPE_PATH = ["error", "code"] as const;
+
+/** CONTRACT-02 §6: the correlation id the platform echoes for support. */
+export const ARKADIA_ERROR_REQUEST_ID_PATH = ["error", "request_id"] as const;
+
+/**
  * The universal entity vocabulary (directive §D1). Farm OS projects its own
  * records into these names rather than inventing a parallel vocabulary; the
  * product stays authoritative for the record, the platform for the vocabulary.
