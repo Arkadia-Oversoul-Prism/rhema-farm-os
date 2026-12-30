@@ -286,6 +286,8 @@ model Division {
   inventoryItems        InventoryItem[]
   supplierEngagements   SupplierEngagement[]
   purchaseOrders        PurchaseOrder[]
+  aiCaptureRuns         AICaptureRun[]
+  knowledgeCaptures     KnowledgeCapture[]
 
   @@unique([orgId, code])
 }
@@ -429,6 +431,9 @@ model User {
   verifiedAquacultureSnapshots AquacultureHoldingsSnapshot[] @relation("AquacultureSnapshotVerifier")
   recordedHarvests             HarvestRecord[]               @relation("HarvestRecorder")
   decidedHarvests              HarvestRecord[]               @relation("HarvestDecider")
+  requestedCaptures            AICaptureRun[]                @relation("CaptureRequester")
+  reviewedSuggestions          AICaptureSuggestion[]         @relation("CaptureReviewer")
+  confirmedCaptures            KnowledgeCapture[]            @relation("CaptureConfirmer")
 }
 
 model DivisionAccess {
@@ -1000,13 +1005,13 @@ model HistoricalReconstructionRecord {
 }
 
 model Supplier {
-  id           String        @id @default(cuid())
+  id           String               @id @default(cuid())
   name         String
   contactName  String?
   phone        String?
   email        String?
   notes        String?
-  createdAt    DateTime      @default(now())
+  createdAt    DateTime             @default(now())
   ingredients  Ingredient[]
   transactions Transaction[]
   engagements  SupplierEngagement[]
@@ -1383,17 +1388,17 @@ model AuditEvent {
 ///
 /// `reorderLevel` is nullable because "no reorder policy" is not a policy of zero.
 model InventoryItem {
-  id           String              @id @default(cuid())
-  divisionId   String
-  division     Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  sku          String?
-  name         String
-  category     String?
-  unit         String
-  reorderLevel Decimal?            @db.Decimal(14, 3)
-  notes        String?
-  createdAt    DateTime            @default(now())
-  movements    InventoryMovement[]
+  id                 String              @id @default(cuid())
+  divisionId         String
+  division           Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  sku                String?
+  name               String
+  category           String?
+  unit               String
+  reorderLevel       Decimal?            @db.Decimal(14, 3)
+  notes              String?
+  createdAt          DateTime            @default(now())
+  movements          InventoryMovement[]
   purchaseOrderLines PurchaseOrderLine[]
 
   @@unique([divisionId, sku])
@@ -1405,23 +1410,23 @@ model InventoryItem {
 /// a positive issue in another. `unit` is stored rather than read back through the
 /// item so a later re-denomination of the item cannot retroactively re-unit history.
 model InventoryMovement {
-  id           String                @id @default(cuid())
-  itemId       String
-  item         InventoryItem         @relation(fields: [itemId], references: [id], onDelete: Restrict)
-  kind         InventoryMovementKind
-  quantity     Decimal               @db.Decimal(14, 3)
-  unit         String
-  occurredAt   DateTime
-  provenance   InventoryProvenance
-  verification VerificationStatus    @default(PENDING)
-  sourceRef    String?
-  notes        String?
-  recordedById String?
-  decidedById  String?
-  decidedAt    DateTime?
-  createdAt    DateTime              @default(now())
+  id                  String                @id @default(cuid())
+  itemId              String
+  item                InventoryItem         @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  kind                InventoryMovementKind
+  quantity            Decimal               @db.Decimal(14, 3)
+  unit                String
+  occurredAt          DateTime
+  provenance          InventoryProvenance
+  verification        VerificationStatus    @default(PENDING)
+  sourceRef           String?
+  notes               String?
+  recordedById        String?
+  decidedById         String?
+  decidedAt           DateTime?
+  createdAt           DateTime              @default(now())
   purchaseOrderLineId String?
-  purchaseOrderLine   PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
+  purchaseOrderLine   PurchaseOrderLine?    @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
 
   @@index([itemId, occurredAt])
   @@index([provenance, verification])
@@ -1436,18 +1441,18 @@ model InventoryMovement {
 /// reference and payment terms, and is the only thing a purchase order may hang
 /// from. Suspending an engagement stops new orders without deleting history.
 model SupplierEngagement {
-  id               String        @id @default(cuid())
+  id               String          @id @default(cuid())
   divisionId       String
-  division         Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  division         Division        @relation(fields: [divisionId], references: [id], onDelete: Restrict)
   supplierId       String
-  supplier         Supplier      @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  supplier         Supplier        @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   accountRef       String?
   paymentTermsDays Int?
-  isActive         Boolean       @default(true)
+  isActive         Boolean         @default(true)
   suspendedAt      DateTime?
   suspendedReason  String?
   notes            String?
-  createdAt        DateTime      @default(now())
+  createdAt        DateTime        @default(now())
   purchaseOrders   PurchaseOrder[]
 
   @@unique([divisionId, supplierId])
@@ -1491,17 +1496,151 @@ model PurchaseOrder {
 }
 
 model PurchaseOrderLine {
-  id              String            @id @default(cuid())
+  id              String              @id @default(cuid())
   purchaseOrderId String
-  purchaseOrder   PurchaseOrder     @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  purchaseOrder   PurchaseOrder       @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   inventoryItemId String?
-  inventoryItem   InventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  inventoryItem   InventoryItem?      @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
   description     String
-  quantity        Decimal           @db.Decimal(14, 3)
+  quantity        Decimal             @db.Decimal(14, 3)
   unit            String
-  unitPrice       Decimal           @db.Decimal(14, 2)
+  unitPrice       Decimal             @db.Decimal(14, 2)
   notes           String?
   movements       InventoryMovement[]
 
   @@index([purchaseOrderId])
+}
+
+/// Directive D3 item 14 requires AI-assisted capture to be *assisted*: the model's output is a
+/// proposal addressed to a human, never a record. These enums exist so the distinction is
+/// representable rather than a convention in prose.
+enum AICaptureSourceKind {
+  TEXT_NOTE
+  PHOTO_OCR
+  DOCUMENT
+  CONVERSATION
+}
+
+/// A run that produced nothing is still evidence. `PROVIDER_NOT_CONFIGURED` is the state of a
+/// deployment with no capture provider, and it is recorded rather than thrown away.
+enum AICaptureOutcome {
+  PROPOSED
+  NO_SUGGESTIONS
+  PROVIDER_FAILED
+  PROVIDER_NOT_CONFIGURED
+}
+
+enum AICaptureConfidence {
+  HIGH
+  MEDIUM
+  LOW
+  UNKNOWN
+}
+
+/// `UNCLASSIFIED` is a first-class outcome: a proposer that does not know what it read must be
+/// able to say so instead of guessing a destination.
+enum AICaptureSuggestionKind {
+  FEED_STOCK_NOTE
+  MORTALITY_NOTE
+  HARVEST_NOTE
+  MAINTENANCE_NOTE
+  FINANCE_NOTE
+  OBSERVATION
+  UNCLASSIFIED
+}
+
+enum AICaptureReviewState {
+  PENDING
+  ACCEPTED
+  EDITED_AND_ACCEPTED
+  REJECTED
+}
+
+/// Deliberately separate from `HarvestProvenance` and `InventoryProvenance`: a payload that says
+/// "harvest provenance" about a knowledge record would be a category error the types forbid.
+enum KnowledgeProvenance {
+  PRIMARY_HUMAN_RECORDED
+  AI_ASSISTED_HUMAN_CONFIRMED
+}
+
+/// One capture attempt: what was read, who asked, which provider answered, and what came back.
+model AICaptureRun {
+  id              String                @id @default(cuid())
+  divisionId      String
+  division        Division              @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  sourceKind      AICaptureSourceKind
+  sourceRef       String?
+  rawText         String
+  requestedById   String?
+  requestedBy     User?                 @relation("CaptureRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  providerName    String
+  providerModel   String?
+  providerState   String
+  outcome         AICaptureOutcome
+  failureReason   String?
+  suggestionCount Int                   @default(0)
+  createdAt       DateTime              @default(now())
+  suggestions     AICaptureSuggestion[]
+
+  @@index([divisionId, createdAt])
+  @@index([outcome])
+}
+
+/// A proposal. It is not operational data: nothing else in the product reads it except the review
+/// surface, and no operational table is ever written from it without a human decision row.
+model AICaptureSuggestion {
+  id                 String                  @id @default(cuid())
+  runId              String
+  run                AICaptureRun            @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ordinal            Int
+  kind               AICaptureSuggestionKind
+  title              String
+  detail             String
+  evidenceQuote      String
+  confidence         AICaptureConfidence
+  confidenceBasis    String
+  fields             Json
+  unknownFields      String[]
+  reviewState        AICaptureReviewState    @default(PENDING)
+  reviewedById       String?
+  reviewedBy         User?                   @relation("CaptureReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt         DateTime?
+  reviewNote         String?
+  resolution         Json?
+  knowledgeCaptureId String?                 @unique
+  knowledgeCapture   KnowledgeCapture?       @relation(fields: [knowledgeCaptureId], references: [id], onDelete: SetNull)
+  createdAt          DateTime                @default(now())
+
+  @@unique([runId, ordinal])
+  @@index([reviewState])
+}
+
+/// The operational record. It exists only because a human confirmed it, and it stores the
+/// provenance that makes that visible: which model proposed it, what the human resolved, and
+/// which values remain unknown (stored `null`, never `0`).
+model KnowledgeCapture {
+  id               String               @id @default(cuid())
+  divisionId       String
+  division         Division             @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  title            String
+  detail           String
+  provenance       KnowledgeProvenance
+  verification     VerificationStatus   @default(VERIFIED)
+  confidence       AICaptureConfidence
+  confidenceBasis  String?
+  evidenceQuote    String?
+  fields           Json
+  unknownFields    String[]
+  subjectType      String?
+  subjectId        String?
+  sourceRunId      String?
+  sourceSuggestion AICaptureSuggestion?
+  confirmedById    String?
+  confirmedBy      User?                @relation("CaptureConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedAt      DateTime             @default(now())
+  createdAt        DateTime             @default(now())
+
+  @@index([divisionId, confirmedAt])
+  @@index([provenance, verification])
+  @@index([subjectType, subjectId])
 }

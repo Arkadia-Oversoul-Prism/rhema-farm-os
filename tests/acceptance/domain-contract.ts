@@ -282,13 +282,22 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 14,
     title: "AI-assisted knowledge capture with human verification",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["HistoricalImportItem", "AICaptureSuggestion"],
-      routes: ["historical-import/batches/[id]/approve"],
-      tests: ["tests/unit/historical-import-classification.test.ts"]
+      models: ["HistoricalImportItem", "AICaptureSuggestion", "AICaptureRun", "KnowledgeCapture"],
+      routes: [
+        "historical-import/batches/[id]/approve",
+        "ai-capture/runs",
+        "ai-capture/suggestions/[id]/review",
+        "knowledge-captures"
+      ],
+      tests: [
+        "tests/unit/historical-import-classification.test.ts",
+        "tests/unit/ai-capture-proposal.test.ts",
+        "tests/atomicity/ai-capture.test.ts"
+      ]
     },
-    gap: ["Human-verified import half exists; no model or provider integration in `src/`, so AI-assist is absent"]
+    gap: []
   },
   {
     id: 15,

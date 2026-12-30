@@ -1,0 +1,10 @@
+### control: control-04-unknown-becomes-zero
+planted in: src/lib/ai-capture/review.ts
+✖ a human may acknowledge a value as unknown, and it is stored as null rather than zero (10.39593ms)
+✖ a human may withdraw a value the model read and record it as unknown (15.35068ms)
+ℹ tests 22
+ℹ pass 20
+ℹ fail 2
+✖ failing tests:
+✖ a human may acknowledge a value as unknown, and it is stored as null rather than zero (10.39593ms)
+✖ a human may withdraw a value the model read and record it as unknown (15.35068ms)
