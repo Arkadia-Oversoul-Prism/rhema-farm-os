@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, hasOrgWideAccess, resolveRecordDivision, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
 import { parseDate } from "../http";
@@ -63,9 +63,7 @@ export async function createTransaction(actor: Actor, input: unknown) {
   if (occurredAt.getFullYear() < 2000 || occurredAt.getFullYear() > 2100) {
     throw new ApiError(400, "The transaction date is outside the accepted range.");
   }
-  if (data.divisionId && !hasOrgWideAccess(actor)) {
-    await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  }
+  const divisionId = await resolveRecordDivision(actor, data.divisionId, "WRITE");
 
   if (data.categoryId) {
     const category = requireFound(await prisma.financialCategory.findUnique({ where: { id: data.categoryId } }), "Category not found.");
@@ -94,7 +92,7 @@ export async function createTransaction(actor: Actor, input: unknown) {
         data: {
           accountId: account.id,
           categoryId: data.categoryId,
-          divisionId: data.divisionId,
+          divisionId,
           type: data.type,
           amount: data.amount,
           currency: (data.currency ?? "NGN").toUpperCase(),

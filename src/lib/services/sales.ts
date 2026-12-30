@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, divisionScope, resolveRecordDivision, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, toNumber, withSerializable } from "./common";
 import { finishedGoodBalance } from "./feed";
@@ -60,7 +60,7 @@ export const productInput = z.object({
 export async function createProduct(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to manage products.");
   const data = productInput.parse(input);
-  if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  const divisionId = await resolveRecordDivision(actor, data.divisionId, "WRITE");
   if (data.trackStock && !data.finishedGoodId) {
     throw new ApiError(400, "A stock-tracked product must be linked to finished stock.");
   }
@@ -70,7 +70,7 @@ export async function createProduct(actor: Actor, input: unknown) {
     async (tx) => {
       const product = await tx.product.create({
         data: {
-          divisionId: data.divisionId,
+          divisionId,
           name: data.name,
           sku: data.sku,
           category: data.category,
