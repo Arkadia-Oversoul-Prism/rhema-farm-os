@@ -127,8 +127,12 @@ export function describe(spec: EvidenceSpec): string {
 const E2E = "tests/e2e/workflows.test.mjs";
 
 /**
- * The fifteen domains the directive requires of Farm OS, in its order, with the state measured at
- * `241ae03c` (pulse 06's audit, re-derived here from evidence rather than copied).
+ * The fifteen domains the directive requires of Farm OS, in its order.
+ *
+ * The declared state is the floor measured at `5aafa0ce`, re-derived from evidence at that
+ * revision rather than carried forward: the facilities register (PR #11) had closed domain 2
+ * while this table still declared it ABSENT with a gap nobody could action, and domain 11
+ * (production and harvest records) had no primary-source record at all.
  */
 export const FARM_DOMAINS: DomainClaim[] = [
   {
@@ -145,16 +149,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 2,
     title: "Land, facilities and infrastructure",
-    state: "ABSENT",
+    state: "PRESENT",
     requires: {
       models: ["FacilityMaintenance"],
       routes: ["facilities"],
       tests: ["tests/atomicity/facilities.test.ts"]
     },
-    gap: [
-      "No typed facility register, hierarchy, extent, condition or maintenance history",
-      "`Location` carries only a name and a free-text kind"
-    ]
+    gap: []
   },
   {
     id: 3,
@@ -247,13 +248,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 11,
     title: "Production and harvest records",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["AquacultureCycle", "HarvestRecord"],
-      routes: ["aquaculture/cycles"],
-      tests: [E2E]
+      routes: ["aquaculture/cycles", "harvests"],
+      tests: ["tests/atomicity/harvests.test.ts", "tests/unit/harvest-records.test.ts"]
     },
-    gap: ["No harvest record model; harvest appears only in the historical-import mapping"]
+    gap: []
   },
   {
     id: 12,
