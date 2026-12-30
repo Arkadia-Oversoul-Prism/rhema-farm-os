@@ -84,8 +84,11 @@ export function inspectDatabaseUrl(raw, env = process.env) {
  * Every predicate is a refusal, so a URL that satisfies none of them throws
  * rather than falling through to a default.
  */
-export function assertSafeDatabaseUrl(raw = process.env.DATABASE_URL, env = process.env) {
-  const target = inspectDatabaseUrl(raw, env);
+export function assertSafeDatabaseUrl(raw, env = process.env) {
+  // The default is resolved from `env`, not from `process.env`: a caller that
+  // supplies an environment is asking this function to judge *that* environment,
+  // and a default parameter would silently read the ambient one instead.
+  const target = inspectDatabaseUrl(raw === undefined ? env.DATABASE_URL : raw, env);
 
   const foreignName = FOREIGN_DATABASE_NAME_PATTERNS.find((pattern) =>
     pattern.test(target.databaseName),
