@@ -216,13 +216,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 8,
     title: "Procurement and suppliers",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["Supplier", "PurchaseOrder"],
       routes: ["feed/suppliers", "procurement/purchase-orders"],
-      tests: [E2E]
+      tests: ["tests/atomicity/procurement.test.ts", "tests/unit/procurement-derivation.test.ts"]
     },
-    gap: ["No purchase order, supplier invoice or procurement approval workflow"]
+    gap: []
   },
   {
     id: 9,
