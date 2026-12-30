@@ -283,6 +283,7 @@ model Division {
   media                 Media[]
   stockMovements        StockMovement[]
   harvests              HarvestRecord[]
+  inventoryItems        InventoryItem[]
 
   @@unique([orgId, code])
 }
@@ -317,6 +318,26 @@ enum HarvestQuantityStatus {
   MEASURED
   ESTIMATED
   UNKNOWN
+}
+
+/// A movement kind decides the sign, so `quantity` is always a positive magnitude
+/// and a row can never mean two different things. `SURPLUS` is a stock-take
+/// discovery, not a purchase: it adds stock without claiming a supplier receipt.
+enum InventoryMovementKind {
+  RECEIPT
+  SURPLUS
+  ISSUE
+  ADJUSTMENT
+}
+
+/// Deliberately a separate enum from `HarvestProvenance` even though the members
+/// match: a payload that says "harvest provenance" about a stock row is a lie the
+/// type system should not permit.
+enum InventoryProvenance {
+  PRIMARY
+  RECONSTRUCTED
+  IMPORTED
+  DERIVED
 }
 
 enum MaintenanceKind {
@@ -1350,4 +1371,52 @@ model AuditEvent {
 
   @@index([entityType, entityId])
   @@index([createdAt])
+}
+
+/// An inventory item is a thing the farm holds, counts and issues: consumables,
+/// spares, packaging, tools, produce held for sale. It carries **no quantity
+/// column** on purpose — stock is a ledger, so a correction is a new movement
+/// rather than an overwrite that erases what was recorded before it.
+///
+/// `reorderLevel` is nullable because "no reorder policy" is not a policy of zero.
+model InventoryItem {
+  id           String              @id @default(cuid())
+  divisionId   String
+  division     Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  sku          String?
+  name         String
+  category     String?
+  unit         String
+  reorderLevel Decimal?            @db.Decimal(14, 3)
+  notes        String?
+  createdAt    DateTime            @default(now())
+  movements    InventoryMovement[]
+
+  @@unique([divisionId, sku])
+  @@index([divisionId, name])
+}
+
+/// The only way stock changes. `quantity` is a positive magnitude and `kind`
+/// carries the sign, so a movement cannot be a negative receipt in one report and
+/// a positive issue in another. `unit` is stored rather than read back through the
+/// item so a later re-denomination of the item cannot retroactively re-unit history.
+model InventoryMovement {
+  id           String                @id @default(cuid())
+  itemId       String
+  item         InventoryItem         @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  kind         InventoryMovementKind
+  quantity     Decimal               @db.Decimal(14, 3)
+  unit         String
+  occurredAt   DateTime
+  provenance   InventoryProvenance
+  verification VerificationStatus    @default(PENDING)
+  sourceRef    String?
+  notes        String?
+  recordedById String?
+  decidedById  String?
+  decidedAt    DateTime?
+  createdAt    DateTime              @default(now())
+
+  @@index([itemId, occurredAt])
+  @@index([provenance, verification])
 }

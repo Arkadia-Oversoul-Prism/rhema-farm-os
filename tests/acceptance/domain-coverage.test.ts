@@ -52,9 +52,9 @@ test("every domain measures at or above its declared floor", () => {
 test("the measured tally is reported and no domain regressed below the audit baseline", () => {
   const counts = tally(FARM_DOMAINS, corpus);
   assert.equal(counts.PRESENT + counts.PARTIAL + counts.ABSENT, 15);
-  // Floors measured at `5aafa0ce`: 9 PRESENT / 6 PARTIAL / 0 ABSENT. A floor, not an
+  // Floors measured at `3fccbad`: 10 PRESENT / 5 PARTIAL / 0 ABSENT. A floor, not an
   // equality, so completing another domain is a pass rather than a test failure.
-  assert.ok(counts.PRESENT >= 9, `PRESENT domains fell to ${counts.PRESENT}; the audit measured 9`);
+  assert.ok(counts.PRESENT >= 10, `PRESENT domains fell to ${counts.PRESENT}; the audit measured 10`);
   assert.ok(counts.ABSENT <= 0, `ABSENT domains grew to ${counts.ABSENT}; the audit measured 0`);
 });
 
