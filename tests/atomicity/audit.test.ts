@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,11 +76,7 @@ async function removeAuditFailure() {
 }
 
 before(async () => {
-  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
-  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
-    env: process.env,
-    stdio: "pipe"
-  });
+  resetTestDatabase(process.env.DATABASE_URL);
 
   const org = await prisma.organisation.create({ data: { name: "Atomic Test Farm", currency: "NGN" } });
   const one = await prisma.division.create({ data: { orgId: org.id, name: "Division One", code: "D1" } });

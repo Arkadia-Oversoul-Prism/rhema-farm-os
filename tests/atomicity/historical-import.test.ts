@@ -1,7 +1,7 @@
 import { after, before, test } from "node:test";
 import { Prisma } from "@prisma/client";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { prisma } from "../../src/lib/db";
@@ -61,11 +61,7 @@ async function operationalCounts() {
 }
 
 before(async () => {
-  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
-  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
-    env: process.env,
-    stdio: "pipe"
-  });
+  resetTestDatabase(process.env.DATABASE_URL);
 
   const org = await prisma.organisation.create({ data: { name: "Import Test Farm", currency: "NGN" } });
   const adminUser = await prisma.user.create({
