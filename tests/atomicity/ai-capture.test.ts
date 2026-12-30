@@ -7,7 +7,7 @@
  */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ZodError } from "zod";
@@ -84,10 +84,7 @@ function proposalWithUnknown(): Record<string, unknown> {
 
 before(async () => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
-  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
-    env: process.env,
-    stdio: "pipe"
-  });
+  resetTestDatabase(process.env.DATABASE_URL);
 
   server = createServer((request, response) => {
     let body = "";

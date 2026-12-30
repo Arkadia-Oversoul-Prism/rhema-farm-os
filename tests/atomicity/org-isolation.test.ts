@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ZodError } from "zod";
@@ -39,10 +39,7 @@ async function rejected(promise: Promise<unknown>, status: number, pattern?: Reg
 }
 
 before(async () => {
-  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
-    env: process.env,
-    stdio: "pipe"
-  });
+  resetTestDatabase(process.env.DATABASE_URL);
 
   const a = await prisma.organisation.create({ data: { name: "Alpha Farm", currency: "NGN" } });
   const b = await prisma.organisation.create({ data: { name: "Beta Farm", currency: "NGN" } });

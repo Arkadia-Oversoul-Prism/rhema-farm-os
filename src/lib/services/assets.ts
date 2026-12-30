@@ -2,7 +2,13 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, visibleDivisionIds, withOrgWideRows } from "../access";
+import {
+  assertDivisionAccess,
+  divisionScope,
+  resolveRecordDivision,
+  visibleDivisionIds,
+  withOrgWideRows
+} from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
@@ -26,10 +32,10 @@ export const assetInput = z.object({
 export async function createAsset(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "asset:write")) throw new ApiError(403, "You are not allowed to record assets.");
   const data = assetInput.parse(input);
-  if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  const divisionId = await resolveRecordDivision(actor, data.divisionId, "WRITE");
   if (data.locationId) {
     const location = requireFound(await prisma.location.findUnique({ where: { id: data.locationId } }), "Location not found.");
-    if (data.divisionId && location.divisionId !== data.divisionId) {
+    if (divisionId && location.divisionId !== divisionId) {
       throw new ApiError(400, "The location belongs to another division.");
     }
   }
@@ -41,7 +47,7 @@ export async function createAsset(actor: Actor, input: unknown) {
     (tx) =>
       tx.asset.create({
         data: {
-          divisionId: data.divisionId,
+          divisionId,
           locationId: data.locationId,
           name: data.name,
           category: data.category,

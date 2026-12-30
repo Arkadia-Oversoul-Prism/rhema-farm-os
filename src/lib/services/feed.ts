@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { recordAudit, withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, divisionScope, resolveRecordDivision, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, randomCode, requireFound, sumByKind, withSerializable } from "./common";
 import { parseDate } from "../http";
@@ -143,21 +143,21 @@ export async function recordIngredientStock(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "ops:write")) throw new ApiError(403, "You are not allowed to change ingredient stock.");
   const data = stockInput.parse(input);
   const ingredient = requireFound(await prisma.ingredient.findUnique({ where: { id: data.ingredientId } }), "Ingredient not found.");
-  if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "WRITE");
+  const divisionId = await resolveRecordDivision(actor, data.divisionId, "WRITE");
   if (data.kind === "ADJUSTMENT" && !data.notes) {
     throw new ApiError(400, "Explain the reason for a stock adjustment.");
   }
 
   return withSerializable(async (tx) => {
     if (data.kind === "ADJUSTMENT" && data.quantity < 0) {
-      const balance = await ingredientBalance(tx, ingredient.id, data.divisionId);
+      const balance = await ingredientBalance(tx, ingredient.id, divisionId ?? undefined);
       if (balance + data.quantity < 0) throw new ApiError(400, "The adjustment would make stock negative.");
     }
     const movement = await tx.stockMovement.create({
       data: {
         kind: data.kind,
         ingredientId: ingredient.id,
-        divisionId: data.divisionId,
+        divisionId,
         quantity: data.quantity,
         unit: data.unit ?? ingredient.unit,
         occurredAt: data.occurredAt ? parseDate(data.occurredAt, "occurredAt") : new Date(),
