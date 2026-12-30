@@ -253,6 +253,7 @@ model Organisation {
   createdAt DateTime   @default(now())
   divisions Division[]
   users     User[]
+  customers Customer[]
 }
 
 model Division {
@@ -1144,6 +1145,12 @@ model StockMovement {
 
 model Customer {
   id           String        @id @default(cuid())
+  /// Nullable because an existing row may have no order or transaction from
+  /// which its organisation can be derived. Such a row is *unattributed*, not
+  /// owned by whichever organisation happens to be first, and no read path
+  /// returns it.
+  orgId        String?
+  org          Organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
   name         String
   phone        String?
   email        String?
@@ -1153,6 +1160,8 @@ model Customer {
   createdAt    DateTime      @default(now())
   orders       Order[]
   transactions Transaction[]
+
+  @@index([orgId])
 }
 
 model Product {

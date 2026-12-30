@@ -143,7 +143,9 @@ before(async () => {
     }
   });
 
-  const customer = await prisma.customer.create({ data: { name: "Atomic Buyer", createdById: managerUser.id } });
+  const customer = await prisma.customer.create({
+    data: { orgId: org.id, name: "Atomic Buyer", createdById: managerUser.id }
+  });
   customerId = customer.id;
 
   const animal = await prisma.animal.create({
