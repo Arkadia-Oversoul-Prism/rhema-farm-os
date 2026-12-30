@@ -14,6 +14,7 @@ export async function currentActor(): Promise<Actor | null> {
 
   return {
     id: user.id,
+    orgId: user.orgId,
     name: user.name,
     role: user.role,
     canAccessRecipes: user.canAccessRecipes,

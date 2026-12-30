@@ -94,9 +94,10 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, orgId: adminUser.orgId, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
   manager = {
     id: managerUser.id,
+    orgId: managerUser.orgId,
     name: managerUser.name,
     role: "OPERATIONS_MANAGER",
     canAccessRecipes: false,
@@ -104,6 +105,7 @@ before(async () => {
   };
   marketing = {
     id: marketingUser.id,
+    orgId: marketingUser.orgId,
     name: marketingUser.name,
     role: "MARKETING",
     canAccessRecipes: false,
@@ -111,6 +113,7 @@ before(async () => {
   };
   outsider = {
     id: outsiderUser.id,
+    orgId: outsiderUser.orgId,
     name: outsiderUser.name,
     role: "ADMIN",
     canAccessRecipes: true,

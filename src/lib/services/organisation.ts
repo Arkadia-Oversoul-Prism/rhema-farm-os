@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 
@@ -22,7 +22,10 @@ export const divisionInput = z.object({
 export async function createDivision(actor: Actor, input: unknown) {
   requireManage(actor);
   const data = divisionInput.parse(input);
-  const org = requireFound(await prisma.organisation.findFirst(), "No organisation exists yet.");
+  const org = requireFound(
+    await prisma.organisation.findFirst({ where: { id: actor.orgId } }),
+    "No organisation exists yet."
+  );
   return withAudit(
     (tx) =>
       tx.division.create({
@@ -46,7 +49,7 @@ export async function createDivision(actor: Actor, input: unknown) {
 export async function listDivisions(actor: Actor) {
   const ids = await visibleDivisionIds(actor);
   return prisma.division.findMany({
-    where: { isActive: true, ...(ids === null ? {} : { id: { in: ids } }) },
+    where: { isActive: true, id: { in: ids } },
     orderBy: { name: "asc" },
     include: { _count: { select: { locations: true, animals: true, reports: true } } }
   });
@@ -64,7 +67,9 @@ export async function createLocation(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "division:manage")) {
     await assertDivisionAccess(actor, data.divisionId, "MANAGE");
   }
-  const division = requireFound(await prisma.division.findUnique({ where: { id: data.divisionId } }));
+  const division = requireFound(
+    await prisma.division.findFirst({ where: { id: data.divisionId, orgId: actor.orgId } })
+  );
   return withAudit(
     (tx) =>
       tx.location.create({
@@ -92,7 +97,7 @@ export async function listLocations(actor: Actor, divisionId?: string) {
   }
   const ids = await visibleDivisionIds(actor);
   return prisma.location.findMany({
-    where: ids === null ? {} : { divisionId: { in: ids } },
+    where: { divisionId: { in: ids } },
     orderBy: [{ divisionId: "asc" }, { name: "asc" }],
     include: { division: { select: { id: true, name: true } } }
   });
@@ -113,14 +118,17 @@ export async function createUser(actor: Actor, input: unknown) {
     throw new ApiError(403, "Only the business administrator can create accounts.");
   }
   const data = userInput.parse(input);
-  const org = requireFound(await prisma.organisation.findFirst(), "No organisation exists yet.");
+  const org = requireFound(
+    await prisma.organisation.findFirst({ where: { id: actor.orgId } }),
+    "No organisation exists yet."
+  );
   const email = data.email.toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) throw new ApiError(409, "An account with that email already exists.");
 
   const divisionIds = [...new Set(data.divisionIds ?? [])];
   if (divisionIds.length > 0) {
-    const count = await prisma.division.count({ where: { id: { in: divisionIds } } });
+    const count = await prisma.division.count({ where: { id: { in: divisionIds }, orgId: actor.orgId } });
     if (count !== divisionIds.length) throw new ApiError(400, "One or more divisions do not exist.");
   }
 
@@ -156,6 +164,7 @@ export async function listUsers(actor: Actor) {
     throw new ApiError(403, "Only the business administrator can view accounts.");
   }
   return prisma.user.findMany({
+    where: { orgId: actor.orgId },
     orderBy: { name: "asc" },
     select: {
       id: true,
@@ -181,8 +190,14 @@ export async function grantDivisionAccess(actor: Actor, input: unknown) {
     throw new ApiError(403, "Only the business administrator can change division access.");
   }
   const data = accessInput.parse(input);
-  requireFound(await prisma.user.findUnique({ where: { id: data.userId } }), "User not found.");
-  requireFound(await prisma.division.findUnique({ where: { id: data.divisionId } }), "Division not found.");
+  requireFound(
+    await prisma.user.findFirst({ where: { id: data.userId, orgId: actor.orgId } }),
+    "User not found."
+  );
+  requireFound(
+    await prisma.division.findFirst({ where: { id: data.divisionId, orgId: actor.orgId } }),
+    "Division not found."
+  );
   return withAudit(
     (tx) =>
       tx.divisionAccess.upsert({
@@ -205,19 +220,25 @@ export async function organisationOverview(actor: Actor) {
   if (!hasCapability(actor, "org:manage")) {
     throw new ApiError(403, "Only the business administrator can view organisation settings.");
   }
-  const org = requireFound(await prisma.organisation.findFirst(), "No organisation exists yet.");
+  const org = requireFound(
+    await prisma.organisation.findFirst({ where: { id: actor.orgId } }),
+    "No organisation exists yet."
+  );
   return {
     organisation: org,
-    divisions: await prisma.division.findMany({ orderBy: { name: "asc" } }),
-    locations: await prisma.location.findMany({ orderBy: { name: "asc" } }),
+    divisions: await prisma.division.findMany({ where: { orgId: actor.orgId }, orderBy: { name: "asc" } }),
+    locations: await prisma.location.findMany({
+      where: { division: { orgId: actor.orgId } },
+      orderBy: { name: "asc" }
+    }),
     users: await listUsers(actor)
   };
 }
 
 export async function resolveDivisionForActor(actor: Actor, divisionId: string) {
-  if (hasOrgWideAccess(actor)) {
-    return requireFound(await prisma.division.findUnique({ where: { id: divisionId } }), "Division not found.");
-  }
   await assertDivisionAccess(actor, divisionId, "READ");
-  return requireFound(await prisma.division.findUnique({ where: { id: divisionId } }), "Division not found.");
+  return requireFound(
+    await prisma.division.findFirst({ where: { id: divisionId, orgId: actor.orgId } }),
+    "Division not found."
+  );
 }

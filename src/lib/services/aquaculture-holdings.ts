@@ -44,7 +44,7 @@ export async function listHoldingsSnapshots(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = await visibleDivisionIds(actor);
   return prisma.aquacultureHoldingsSnapshot.findMany({
-    where: divisionId ? { divisionId } : ids === null ? {} : { divisionId: { in: ids } },
+    where: divisionId ? { divisionId } : { divisionId: { in: ids } },
     orderBy: { asOf: "desc" },
     include: {
       division: { select: { id: true, name: true } },

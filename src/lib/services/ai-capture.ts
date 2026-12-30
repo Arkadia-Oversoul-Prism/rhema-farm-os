@@ -197,14 +197,8 @@ function requireOpsWrite(actor: Actor): void {
  * division boundary resolves the actor's organisation itself. Without this an administrator of a
  * different farm could capture into a division whose id they had learned.
  */
-async function actorOrgId(actor: Actor): Promise<string> {
-  const user = await prisma.user.findUnique({ where: { id: actor.id }, select: { orgId: true } });
-  if (!user) throw new ApiError(401, "Sign in is required.");
-  return user.orgId;
-}
-
 async function assertDivisionInOrg(actor: Actor, divisionId: string): Promise<string> {
-  const orgId = await actorOrgId(actor);
+  const orgId = actor.orgId;
   const division = await prisma.division.findFirst({ where: { id: divisionId, orgId }, select: { id: true } });
   if (!division) throw new ApiError(403, "That division is not part of your organisation.");
   return orgId;
@@ -329,7 +323,7 @@ export async function listCaptureRuns(actor: Actor, filters: CaptureRunFilters =
 
   const rows = await prisma.aICaptureRun.findMany({
     where: {
-      division: { orgId: await actorOrgId(actor), ...(visible === null ? {} : { id: { in: visible } }) },
+      division: { orgId: actor.orgId, ...({ id: { in: visible } }) },
       ...(filters.divisionId ? { divisionId: filters.divisionId } : {}),
       ...(filters.outcome ? { outcome: filters.outcome as AICaptureOutcome } : {})
     },
@@ -559,7 +553,7 @@ export async function listKnowledgeCaptures(
 
   const rows = await prisma.knowledgeCapture.findMany({
     where: {
-      division: { orgId: await actorOrgId(actor), ...(visible === null ? {} : { id: { in: visible } }) },
+      division: { orgId: actor.orgId, ...({ id: { in: visible } }) },
       ...(filters.divisionId ? { divisionId: filters.divisionId } : {}),
       ...(filters.provenance ? { provenance: filters.provenance as KnowledgeProvenance } : {}),
       ...(filters.subjectType ? { subjectType: filters.subjectType } : {}),

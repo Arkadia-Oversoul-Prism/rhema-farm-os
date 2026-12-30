@@ -28,9 +28,8 @@ async function ingredientBalance(
  * is genuinely organisation-wide. A movement with no division is resolved
  * through its finished good, so indirect records cannot leak another division.
  */
-async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput | null> {
+async function movementVisibility(actor: Actor): Promise<Prisma.StockMovementWhereInput> {
   const ids = await visibleDivisionIds(actor);
-  if (ids === null) return null;
   return {
     OR: [
       { divisionId: { in: ids } },
@@ -115,9 +114,7 @@ export async function listIngredients(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view ingredients.");
   const visibility = await movementVisibility(actor);
   const ingredients = await prisma.ingredient.findMany({
-    where: visibility
-      ? { OR: [{ movements: { none: {} } }, { movements: { some: visibility } }] }
-      : {},
+    where: { OR: [{ movements: { none: {} } }, { movements: { some: visibility } }] },
     orderBy: { name: "asc" },
     include: { supplier: true }
   });
@@ -424,7 +421,7 @@ export async function listFinishedGoods(actor: Actor) {
   if (!hasCapability(actor, "ops:read")) throw new ApiError(403, "You are not allowed to view finished stock.");
   const ids = await visibleDivisionIds(actor);
   const goods = await prisma.finishedGood.findMany({
-    where: ids === null ? {} : { OR: [{ divisionId: { in: ids } }, { divisionId: null }] },
+    where: { OR: [{ divisionId: { in: ids } }, { divisionId: null }] },
     orderBy: { name: "asc" },
     include: { product: true }
   });
@@ -448,7 +445,7 @@ export async function listStockMovements(actor: Actor, filter: { ingredientId?: 
   const visibility = await movementVisibility(actor);
   return prisma.stockMovement.findMany({
     where: {
-      ...(visibility ?? {}),
+      ...visibility,
       ...(filter.ingredientId ? { ingredientId: filter.ingredientId } : {}),
       ...(filter.finishedGoodId ? { finishedGoodId: filter.finishedGoodId } : {})
     },

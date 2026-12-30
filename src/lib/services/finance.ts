@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, hasOrgWideAccess, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
 import { parseDate } from "../http";
@@ -63,7 +63,7 @@ export async function createTransaction(actor: Actor, input: unknown) {
   if (occurredAt.getFullYear() < 2000 || occurredAt.getFullYear() > 2100) {
     throw new ApiError(400, "The transaction date is outside the accepted range.");
   }
-  if (data.divisionId && !hasOrgWideAccess(actor)) {
+  if (data.divisionId) {
     await assertDivisionAccess(actor, data.divisionId, "WRITE");
   }
 
@@ -134,7 +134,7 @@ export async function listTransactions(actor: Actor, filter: unknown = {}) {
   const data = transactionFilter.parse(filter);
   const ids = await visibleDivisionIds(actor);
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
-  const scope = hasOrgWideAccess(actor) ? {} : { divisionId: { in: ids ?? [] } };
+  const scope = { divisionId: { in: ids } };
 
   return prisma.transaction.findMany({
     where: {
@@ -200,7 +200,7 @@ export async function reverseTransaction(actor: Actor, transactionId: string, in
   const data = reversalInput.parse(input);
   const original = requireFound(await prisma.transaction.findUnique({ where: { id: transactionId } }), "Transaction not found.");
   if (original.reversesTransactionId) throw new ApiError(409, "A reversal cannot itself be reversed.");
-  if (original.divisionId && !hasOrgWideAccess(actor)) {
+  if (original.divisionId) {
     await assertDivisionAccess(actor, original.divisionId, "WRITE");
   }
 

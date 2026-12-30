@@ -240,11 +240,7 @@ export async function listCycles(actor: Actor, unitId?: string) {
   }
   const ids = await visibleDivisionIds(actor);
   return prisma.aquacultureCycle.findMany({
-    where: unitId
-      ? { unitId }
-      : ids === null
-        ? {}
-        : { unit: { divisionId: { in: ids } } },
+    where: unitId ? { unitId } : { unit: { divisionId: { in: ids } } },
     orderBy: { startedAt: "desc" },
     include: {
       unit: { select: { id: true, name: true, type: true, divisionId: true } },
@@ -1056,7 +1052,7 @@ export async function listIncidents(actor: Actor, filter: { unitId?: string; sta
   const ids = await visibleDivisionIds(actor);
   return prisma.aquacultureIncident.findMany({
     where: {
-      ...(filter.unitId ? { unitId: filter.unitId } : ids === null ? {} : { unit: { divisionId: { in: ids } } }),
+      ...(filter.unitId ? { unitId: filter.unitId } : { unit: { divisionId: { in: ids } } }),
       ...(filter.status ? { status: filter.status as never } : {})
     },
     orderBy: { startedAt: "desc" },

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, visibleDivisionIds, withOrgWideRows } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { requireFound } from "./common";
 import { parseDate } from "../http";
@@ -189,7 +189,7 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
   return prisma.asset.findMany({
     where: {
-      ...(data.divisionId ? { divisionId: data.divisionId } : divisionScope(ids)),
+      ...(data.divisionId ? { divisionId: data.divisionId } : withOrgWideRows(ids)),
       ...(data.ownerType ? { ownerType: data.ownerType } : {}),
       ...(data.verificationStatus ? { verificationStatus: data.verificationStatus } : {}),
       ...(data.search ? { name: { contains: data.search, mode: "insensitive" } } : {})
