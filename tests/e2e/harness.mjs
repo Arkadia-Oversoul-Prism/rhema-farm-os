@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -25,16 +26,8 @@ export const MANAGER = {
 export const AUTH_SECRET = "test-secret-that-is-long-enough-for-nextauth-1234";
 
 export function prepareDatabase() {
-  const host = new URL(TEST_DATABASE_URL).hostname;
-  if (!["localhost", "127.0.0.1"].includes(host)) {
-    throw new Error(`Refusing to reset a non-local database host: ${host}`);
-  }
   const env = { ...process.env, DATABASE_URL: TEST_DATABASE_URL };
-  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
-    cwd: root,
-    env,
-    stdio: "pipe"
-  });
+  resetTestDatabase(TEST_DATABASE_URL, { cwd: root });
   execFileSync("npx", ["tsx", "prisma/seed.ts"], {
     cwd: root,
     env: {

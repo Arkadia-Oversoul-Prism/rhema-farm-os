@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { assertSafeDatabaseUrl } from "../../src/lib/db/safety.mjs";
 
 const root = process.cwd();
 const ADMIN_URL =
@@ -26,6 +27,8 @@ let backupSet;
 function psql(url, sql) {
   return execFileSync("psql", [url.split("?")[0], "-v", "ON_ERROR_STOP=1", "-tAc", sql], { encoding: "utf8" }).trim();
 }
+
+assertSafeDatabaseUrl(ADMIN_URL);
 
 function recreateDatabase(name) {
   psql(ADMIN_URL, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
