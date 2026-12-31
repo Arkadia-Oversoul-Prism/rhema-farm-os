@@ -271,13 +271,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 13,
     title: "Reporting and forecasting",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["DailyReport", "Forecast"],
-      routes: ["daily-reports", "summary"],
-      tests: [E2E]
+      routes: ["daily-reports", "summary", "forecasts"],
+      tests: [E2E, "tests/unit/forecast-rules.test.ts", "tests/atomicity/forecasts.test.ts"]
     },
-    gap: ["Daily reports and summaries only; no forecast path at all"]
+    gap: []
   },
   {
     id: 14,
