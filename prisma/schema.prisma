@@ -271,13 +271,15 @@ enum ProductCategory {
 }
 
 model Organisation {
-  id        String     @id @default(cuid())
-  name      String
-  currency  String     @default("NGN")
-  createdAt DateTime   @default(now())
-  divisions Division[]
-  users     User[]
-  customers Customer[]
+  id               String                      @id @default(cuid())
+  name             String
+  currency         String                      @default("NGN")
+  createdAt        DateTime                    @default(now())
+  divisions        Division[]
+  users            User[]
+  customers        Customer[]
+  competencies     Competency[]
+  responsibilities OperationalResponsibility[]
 }
 
 model Division {
@@ -314,6 +316,10 @@ model Division {
   aiCaptureRuns         AICaptureRun[]
   knowledgeCaptures     KnowledgeCapture[]
   forecasts             Forecast[]
+  shifts                Shift[]
+  competencies          Competency[]
+  trainingRecords       TrainingRecord[]
+  responsibilities      OperationalResponsibility[]
 
   @@unique([orgId, code])
 }
@@ -461,6 +467,14 @@ model User {
   reviewedSuggestions          AICaptureSuggestion[]         @relation("CaptureReviewer")
   confirmedCaptures            KnowledgeCapture[]            @relation("CaptureConfirmer")
   generatedForecasts           Forecast[]                    @relation("ForecastGenerator")
+  createdShifts                Shift[]                       @relation("ShiftCreator")
+  shiftAssignments             ShiftAssignment[]             @relation("ShiftAssignee")
+  competencies                 WorkerCompetency[]            @relation("WorkerCompetencyHolder")
+  assessedCompetencies         WorkerCompetency[]            @relation("CompetencyAssessor")
+  trainingRecords              TrainingRecord[]              @relation("TrainingParticipant")
+  recordedTraining             TrainingRecord[]              @relation("TrainingRecorder")
+  responsibilities             OperationalResponsibility[]   @relation("ResponsibilityHolder")
+  recordedResponsibilities     OperationalResponsibility[]   @relation("ResponsibilityRecorder")
 }
 
 model DivisionAccess {
@@ -542,37 +556,37 @@ model Breed {
 }
 
 model Animal {
-  id              String           @id @default(cuid())
+  id              String              @id @default(cuid())
   divisionId      String
-  division        Division         @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  division        Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
   locationId      String?
-  location        Location?        @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  location        Location?           @relation(fields: [locationId], references: [id], onDelete: SetNull)
   species         Species
   tag             String
   name            String?
   breedId         String?
-  breed           Breed?           @relation(fields: [breedId], references: [id], onDelete: SetNull)
-  sex             Sex              @default(UNKNOWN)
+  breed           Breed?              @relation(fields: [breedId], references: [id], onDelete: SetNull)
+  sex             Sex                 @default(UNKNOWN)
   dateOfBirth     DateTime?
-  status          AnimalStatus     @default(AVAILABLE)
-  isBreedingStock Boolean          @default(false)
-  forSale         Boolean          @default(false)
-  price           Decimal?         @db.Decimal(12, 2)
-  ownerType       OwnerType        @default(UNKNOWN)
+  status          AnimalStatus        @default(AVAILABLE)
+  isBreedingStock Boolean             @default(false)
+  forSale         Boolean             @default(false)
+  price           Decimal?            @db.Decimal(12, 2)
+  ownerType       OwnerType           @default(UNKNOWN)
   ownerName       String?
   custodianName   String?
   sireId          String?
-  sire            Animal?          @relation("Sire", fields: [sireId], references: [id], onDelete: SetNull)
-  siredOffspring  Animal[]         @relation("Sire")
+  sire            Animal?             @relation("Sire", fields: [sireId], references: [id], onDelete: SetNull)
+  siredOffspring  Animal[]            @relation("Sire")
   damId           String?
-  dam             Animal?          @relation("Dam", fields: [damId], references: [id], onDelete: SetNull)
-  damOffspring    Animal[]         @relation("Dam")
+  dam             Animal?             @relation("Dam", fields: [damId], references: [id], onDelete: SetNull)
+  damOffspring    Animal[]            @relation("Dam")
   litterId        String?
-  litter          Litter?          @relation(fields: [litterId], references: [id], onDelete: SetNull)
+  litter          Litter?             @relation(fields: [litterId], references: [id], onDelete: SetNull)
   notes           String?
   createdById     String?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
   healthEvents    HealthEvent[]
   movements       AnimalMovement[]
   orderItems      OrderItem[]
@@ -1763,4 +1777,205 @@ model Forecast {
 
   @@index([divisionId, metric, createdAt])
   @@index([state])
+}
+
+// ---------------------------------------------------------------------------
+// Domain 9 — workforce and operational responsibilities
+// ---------------------------------------------------------------------------
+
+enum ShiftStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+}
+
+/// An assignment state decides whether a rostered person is counted as cover.
+/// Only CONFIRMED and COMPLETED are cover; an invitation is an intention, a
+/// decline and a no-show are absences, so none of them may be summed as staffing.
+enum AssignmentStatus {
+  INVITED
+  CONFIRMED
+  DECLINED
+  NO_SHOW
+  COMPLETED
+}
+
+/// A competency is a definition, not a grant: it says what competence *is* in
+/// this organisation. `divisionId` is null when it applies organisation-wide,
+/// which is how cross-division work stays possible without a per-division copy.
+model Competency {
+  id               String                       @id @default(cuid())
+  orgId            String
+  org              Organisation                 @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  divisionId       String?
+  division         Division?                    @relation(fields: [divisionId], references: [id], onDelete: Cascade)
+  name             String
+  description      String?
+  /// When true the competency cannot be held as ASSESSED without an evidence reference.
+  requiresEvidence Boolean                      @default(true)
+  createdAt        DateTime                     @default(now())
+  holdings         WorkerCompetency[]
+  trainings        TrainingRecord[]
+  shiftsRequiring  ShiftCompetencyRequirement[]
+
+  @@unique([orgId, name])
+  @@index([divisionId])
+}
+
+/// A person's relationship to a competency. CLAIMED is an assertion by or about a
+/// worker and is never treated as competence; only an ASSESSED holding whose
+/// assessment has not lapsed counts.
+enum CompetencyState {
+  CLAIMED
+  ASSESSED
+  REVOKED
+}
+
+model WorkerCompetency {
+  id           String          @id @default(cuid())
+  userId       String
+  user         User            @relation("WorkerCompetencyHolder", fields: [userId], references: [id], onDelete: Cascade)
+  competencyId String
+  competency   Competency      @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  state        CompetencyState @default(CLAIMED)
+  /// What the assessment rests on. Required for ASSESSED when the definition asks for it.
+  evidenceRef  String?
+  assessedById String?
+  assessedBy   User?           @relation("CompetencyAssessor", fields: [assessedById], references: [id], onDelete: SetNull)
+  assessedAt   DateTime?
+  /// A lapse is evaluated at read time, so an expired assessment cannot be read as current.
+  expiresAt    DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@unique([userId, competencyId])
+  @@index([competencyId, state])
+}
+
+enum TrainingKind {
+  INDUCTION
+  SAFETY
+  TECHNICAL
+  COMPLIANCE
+  OTHER
+}
+
+enum TrainingStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  NOT_COMPLETED
+}
+
+/// A record that training happened. It supports an assessment; it never performs
+/// one, because attending a course is not the same as being judged competent.
+model TrainingRecord {
+  id           String         @id @default(cuid())
+  userId       String
+  user         User           @relation("TrainingParticipant", fields: [userId], references: [id], onDelete: Cascade)
+  divisionId   String?
+  division     Division?      @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  title        String
+  kind         TrainingKind   @default(OTHER)
+  status       TrainingStatus @default(PLANNED)
+  /// Only set when the training actually finished; a planned date is not a completion.
+  completedAt  DateTime?
+  competencyId String?
+  competency   Competency?    @relation(fields: [competencyId], references: [id], onDelete: SetNull)
+  recordedById String?
+  recordedBy   User?          @relation("TrainingRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  notes        String?
+  createdAt    DateTime       @default(now())
+
+  @@index([userId, status])
+  @@index([divisionId, completedAt])
+}
+
+model Shift {
+  id                String                       @id @default(cuid())
+  divisionId        String
+  division          Division                     @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  title             String
+  startsAt          DateTime
+  endsAt            DateTime
+  /// Null means the requirement was never established. It is not zero, and a
+  /// roster built from it reports UNKNOWN coverage rather than "fully staffed".
+  requiredHeadcount Int?
+  status            ShiftStatus                  @default(DRAFT)
+  notes             String?
+  createdById       String
+  createdBy         User                         @relation("ShiftCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt         DateTime                     @default(now())
+  publishedAt       DateTime?
+  assignments       ShiftAssignment[]
+  requirements      ShiftCompetencyRequirement[]
+
+  @@index([divisionId, startsAt])
+  @@index([status])
+}
+
+/// A competency a shift demands. `mandatory` distinguishes "you cannot do this
+/// work without it" from "this would be preferable", so a gap is graded rather
+/// than collapsed into one boolean.
+model ShiftCompetencyRequirement {
+  id           String     @id @default(cuid())
+  shiftId      String
+  shift        Shift      @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  competencyId String
+  competency   Competency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  mandatory    Boolean    @default(true)
+
+  @@unique([shiftId, competencyId])
+}
+
+model ShiftAssignment {
+  id          String           @id @default(cuid())
+  shiftId     String
+  shift       Shift            @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User             @relation("ShiftAssignee", fields: [userId], references: [id], onDelete: Cascade)
+  /// What this person is doing on this shift. Free text so a farm is not forced
+  /// into a fixed job catalogue to roster one day of work.
+  role        String?
+  status      AssignmentStatus @default(INVITED)
+  confirmedAt DateTime?
+  createdById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([shiftId, userId])
+  @@index([userId, status])
+}
+
+/// How far a responsibility reaches. An ORGANISATION-scoped responsibility is
+/// explicitly cross-division, so the Chief of Operations role is never narrowed
+/// to a single division by the act of recording who holds it.
+enum ResponsibilityScope {
+  DIVISION
+  ORGANISATION
+}
+
+/// Who is accountable for what. This records accountability; it grants no
+/// authority. Capability still comes from the role matrix and DivisionAccess, so
+/// recording a responsibility for one division cannot extend or restrict an
+/// actor's reach anywhere.
+model OperationalResponsibility {
+  id           String              @id @default(cuid())
+  orgId        String
+  org          Organisation        @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  divisionId   String?
+  division     Division?           @relation(fields: [divisionId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User                @relation("ResponsibilityHolder", fields: [userId], references: [id], onDelete: Cascade)
+  title        String
+  scope        ResponsibilityScope @default(DIVISION)
+  startsAt     DateTime            @default(now())
+  endsAt       DateTime?
+  recordedById String?
+  recordedBy   User?               @relation("ResponsibilityRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  notes        String?
+  createdAt    DateTime            @default(now())
+
+  @@index([orgId, userId])
+  @@index([divisionId])
 }
