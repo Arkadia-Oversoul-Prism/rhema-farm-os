@@ -183,13 +183,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 5,
     title: "Canine operations",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["Breed", "Litter", "PedigreeCertificate"],
-      routes: ["animals"],
-      tests: [E2E]
+      models: ["Breed", "Litter", "AnimalCertificate"],
+      routes: ["animals", "animals/[id]/certificates", "animals/[id]/certificates/[certificateId]/verify", "animals/[id]/canine-profile"],
+      tests: [E2E, "tests/unit/canine-certificates.test.ts", "tests/atomicity/canine-certificates.test.ts"]
     },
-    gap: ["No pedigree, certification or training records; only species, breeding and movement"]
+    gap: []
   },
   {
     id: 6,
