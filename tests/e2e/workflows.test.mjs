@@ -74,12 +74,13 @@ test("A. rabbit sale: register, reserve, order, pay, deliver, stock and ledger",
   assert.equal(customer.status, 201);
 
   const product = await manager.json("POST", "/api/products", {
+    divisionId: rabbitry.id,
     name: "Live rabbit",
     category: "LIVE_ANIMAL",
     unit: "animal",
     price: 25000
   });
-  assert.equal(product.status, 201);
+  assert.equal(product.status, 201, JSON.stringify(product.data));
 
   const order = await manager.json("POST", "/api/orders", {
     customerId: customer.data.id,
@@ -124,10 +125,11 @@ test("B. feed batch: ingredients, consumption, output, sale and restricted recip
 
   const stock = await manager.json("POST", "/api/feed/ingredients/stock", {
     ingredientId: ingredient.data.id,
+    divisionId: feedMill.id,
     kind: "INGREDIENT_IN",
     quantity: 100
   });
-  assert.equal(stock.status, 201);
+  assert.equal(stock.status, 201, JSON.stringify(stock.data));
 
   const batch = await manager.json("POST", "/api/feed/batches", {
     divisionId: feedMill.id,
@@ -149,6 +151,7 @@ test("B. feed batch: ingredients, consumption, output, sale and restricted recip
   assert.equal(Number(feedStock.balance), 35);
 
   const product = await manager.json("POST", "/api/products", {
+    divisionId: feedMill.id,
     name: "Grower mash",
     category: "FEED",
     unit: "kg",
@@ -275,11 +278,13 @@ test("C. fish cohort: cycle, observation, mortality, incident resolution, sale",
 
   const customer = await manager.json("POST", "/api/customers", { name: "Fish Buyer" });
   const product = await manager.json("POST", "/api/products", {
+    divisionId: aquaculture.id,
     name: "Table-size catfish",
     category: "LIVE_ANIMAL",
     unit: "fish",
     price: 1500
   });
+  assert.equal(product.status, 201, JSON.stringify(product.data));
   const order = await manager.json("POST", "/api/orders", {
     customerId: customer.data.id,
     divisionId: aquaculture.id,
@@ -1536,4 +1541,60 @@ test("N. governed historical import previews, approves, archives and surfaces re
   const redactedHtml = await redactedPage.text();
   assert.ok(redactedHtml.includes("Personal financial details in this record were redacted"));
   assert.ok(!redactedHtml.toLowerCase().includes("loan"));
+});
+
+test("O. record ownership: a non-org-wide actor cannot create an ownerless record, an org-wide actor can", async () => {
+  // #22 made `resolveRecordDivision` refuse a division-less record for an actor that is not
+  // organisation-wide. Every business creation in this suite therefore names the division the
+  // record belongs to. This node is the counterpart proof: the rule is observed over HTTP
+  // through the real application, in both polarities, so the suite cannot be made green by
+  // simply supplying a division everywhere and forgetting the rule exists.
+  const refusedProduct = await manager.json("POST", "/api/products", {
+    name: "Ownerless product probe",
+    category: "OTHER",
+    unit: "unit",
+    price: 100
+  });
+  assert.equal(refusedProduct.status, 403, JSON.stringify(refusedProduct.data));
+
+  const products = await manager.json("GET", "/api/products");
+  assert.equal(products.status, 200);
+  assert.ok(
+    !products.data.some((row) => row.name === "Ownerless product probe"),
+    "a refused product must leave no row behind"
+  );
+
+  const ingredient = await manager.json("POST", "/api/feed/ingredients", { name: "Ownerless probe meal", unit: "kg" });
+  assert.equal(ingredient.status, 201);
+  const refusedStock = await manager.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredient.data.id,
+    kind: "INGREDIENT_IN",
+    quantity: 5
+  });
+  assert.equal(refusedStock.status, 403, JSON.stringify(refusedStock.data));
+
+  const movements = await manager.json("GET", "/api/feed/stock-movements");
+  assert.equal(movements.status, 200);
+  assert.ok(
+    !movements.data.some((row) => row.ingredientId === ingredient.data.id),
+    "a refused stock movement must leave no row behind"
+  );
+
+  // An organisation-wide role's organisation-level record legitimately has no division.
+  const orgWideProduct = await admin.json("POST", "/api/products", {
+    name: "Organisation catalogue item",
+    category: "SERVICE",
+    unit: "unit",
+    price: 500
+  });
+  assert.equal(orgWideProduct.status, 201, JSON.stringify(orgWideProduct.data));
+  assert.equal(orgWideProduct.data.divisionId, null);
+
+  const orgWideStock = await admin.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredient.data.id,
+    kind: "INGREDIENT_IN",
+    quantity: 7
+  });
+  assert.equal(orgWideStock.status, 201, JSON.stringify(orgWideStock.data));
+  assert.equal(orgWideStock.data.divisionId, null);
 });
