@@ -72,7 +72,16 @@ export async function createTransaction(actor: Actor, input: unknown) {
     if (category.type !== data.type) throw new ApiError(400, "The category does not match the transaction type.");
   }
   if (data.orderId) requireFound(await prisma.order.findUnique({ where: { id: data.orderId } }), "Order not found.");
-  if (data.customerId) requireFound(await prisma.customer.findUnique({ where: { id: data.customerId } }), "Customer not found.");
+  // Scoped to the actor's organisation so a customer id from another tenant is
+  // concealed here too. `orderId` and `supplierId` above are still resolved by id
+  // alone: `Supplier` carries no organisation column yet, which is a separate
+  // recorded gap, not something this change can close.
+  if (data.customerId) {
+    requireFound(
+      await prisma.customer.findFirst({ where: { id: data.customerId, orgId: actor.orgId } }),
+      "Customer not found."
+    );
+  }
   if (data.supplierId) requireFound(await prisma.supplier.findUnique({ where: { id: data.supplierId } }), "Supplier not found.");
 
   const evidenceIds = [...new Set(data.evidenceMediaIds ?? [])];
