@@ -84,8 +84,19 @@ test("an allowed remote host does not also authorise a foreign database name", (
 });
 
 test("a missing URL is refused rather than defaulted", () => {
-  for (const raw of [undefined, "", "   "]) {
-    assert.throws(() => assertSafeDatabaseUrl(raw, {}), UnsafeDatabaseError);
+  // The first parameter defaults to `process.env.DATABASE_URL`, so "missing" has
+  // to mean missing from the environment too. Without this the assertion only
+  // holds when the ambient URL is itself refused, and it inverts on a developer
+  // machine or in CI where `DATABASE_URL` names a permitted local database.
+  const ambient = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  try {
+    for (const raw of [undefined, "", "   "]) {
+      assert.throws(() => assertSafeDatabaseUrl(raw, {}), UnsafeDatabaseError);
+    }
+  } finally {
+    if (ambient === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = ambient;
   }
 });
 
