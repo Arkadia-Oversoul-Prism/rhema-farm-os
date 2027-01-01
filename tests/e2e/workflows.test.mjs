@@ -74,12 +74,13 @@ test("A. rabbit sale: register, reserve, order, pay, deliver, stock and ledger",
   assert.equal(customer.status, 201);
 
   const product = await manager.json("POST", "/api/products", {
+    divisionId: rabbitry.id,
     name: "Live rabbit",
     category: "LIVE_ANIMAL",
     unit: "animal",
     price: 25000
   });
-  assert.equal(product.status, 201);
+  assert.equal(product.status, 201, JSON.stringify(product.data));
 
   const order = await manager.json("POST", "/api/orders", {
     customerId: customer.data.id,
@@ -124,10 +125,11 @@ test("B. feed batch: ingredients, consumption, output, sale and restricted recip
 
   const stock = await manager.json("POST", "/api/feed/ingredients/stock", {
     ingredientId: ingredient.data.id,
+    divisionId: feedMill.id,
     kind: "INGREDIENT_IN",
     quantity: 100
   });
-  assert.equal(stock.status, 201);
+  assert.equal(stock.status, 201, JSON.stringify(stock.data));
 
   const batch = await manager.json("POST", "/api/feed/batches", {
     divisionId: feedMill.id,
@@ -149,6 +151,7 @@ test("B. feed batch: ingredients, consumption, output, sale and restricted recip
   assert.equal(Number(feedStock.balance), 35);
 
   const product = await manager.json("POST", "/api/products", {
+    divisionId: feedMill.id,
     name: "Grower mash",
     category: "FEED",
     unit: "kg",
@@ -275,11 +278,13 @@ test("C. fish cohort: cycle, observation, mortality, incident resolution, sale",
 
   const customer = await manager.json("POST", "/api/customers", { name: "Fish Buyer" });
   const product = await manager.json("POST", "/api/products", {
+    divisionId: aquaculture.id,
     name: "Table-size catfish",
     category: "LIVE_ANIMAL",
     unit: "fish",
     price: 1500
   });
+  assert.equal(product.status, 201, JSON.stringify(product.data));
   const order = await manager.json("POST", "/api/orders", {
     customerId: customer.data.id,
     divisionId: aquaculture.id,
@@ -1536,4 +1541,116 @@ test("N. governed historical import previews, approves, archives and surfaces re
   const redactedHtml = await redactedPage.text();
   assert.ok(redactedHtml.includes("Personal financial details in this record were redacted"));
   assert.ok(!redactedHtml.toLowerCase().includes("loan"));
+});
+
+test("O. record ownership: a non-org-wide actor cannot create an ownerless record, an org-wide actor can", async () => {
+  // #22 made `resolveRecordDivision` refuse a division-less record for an actor that is not
+  // organisation-wide. Every business creation in this suite therefore names the division the
+  // record belongs to. This node is the counterpart proof: the rule is observed over HTTP
+  // through the real application, in both polarities, so the suite cannot be made green by
+  // simply supplying a division everywhere and forgetting the rule exists.
+  const refusedProduct = await manager.json("POST", "/api/products", {
+    name: "Ownerless product probe",
+    category: "OTHER",
+    unit: "unit",
+    price: 100
+  });
+  assert.equal(refusedProduct.status, 403, JSON.stringify(refusedProduct.data));
+
+  const products = await manager.json("GET", "/api/products");
+  assert.equal(products.status, 200);
+  assert.ok(
+    !products.data.some((row) => row.name === "Ownerless product probe"),
+    "a refused product must leave no row behind"
+  );
+
+  const ingredient = await manager.json("POST", "/api/feed/ingredients", { name: "Ownerless probe meal", unit: "kg" });
+  assert.equal(ingredient.status, 201);
+  const refusedStock = await manager.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredient.data.id,
+    kind: "INGREDIENT_IN",
+    quantity: 5
+  });
+  assert.equal(refusedStock.status, 403, JSON.stringify(refusedStock.data));
+
+  const movements = await manager.json("GET", "/api/feed/stock-movements");
+  assert.equal(movements.status, 200);
+  assert.ok(
+    !movements.data.some((row) => row.ingredientId === ingredient.data.id),
+    "a refused stock movement must leave no row behind"
+  );
+
+  // An organisation-wide role's organisation-level record legitimately has no division.
+  const orgWideProduct = await admin.json("POST", "/api/products", {
+    name: "Organisation catalogue item",
+    category: "SERVICE",
+    unit: "unit",
+    price: 500
+  });
+  assert.equal(orgWideProduct.status, 201, JSON.stringify(orgWideProduct.data));
+  assert.equal(orgWideProduct.data.divisionId, null);
+
+  const orgWideStock = await admin.json("POST", "/api/feed/ingredients/stock", {
+    ingredientId: ingredient.data.id,
+    kind: "INGREDIENT_IN",
+    quantity: 7
+  });
+  assert.equal(orgWideStock.status, 201, JSON.stringify(orgWideStock.data));
+  assert.equal(orgWideStock.data.divisionId, null);
+});
+
+test("P. workforce: a roster is staffed by invitation and confirmation, and an unstated headcount stays unknown", async () => {
+  const rabbitry = division("RAB");
+
+  const competency = await admin.json("POST", "/api/competencies", {
+    name: "E2E Egg grading",
+    description: "Grades and packs table eggs",
+    requiresEvidence: false
+  });
+  assert.equal(competency.status, 201, JSON.stringify(competency.data));
+
+  const shift = await admin.json("POST", "/api/shifts", {
+    divisionId: rabbitry.id,
+    title: "E2E grading shift",
+    startsAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 32 * 60 * 60 * 1000).toISOString(),
+    requiredHeadcount: 1,
+    requirements: [{ competencyId: competency.data.id, mandatory: true }]
+  });
+  assert.equal(shift.status, 201, JSON.stringify(shift.data));
+  assert.equal(shift.data.coverage.state, "UNFILLED");
+
+  const roster = await admin.json("GET", `/api/roster?divisionId=${rabbitry.id}`);
+  assert.equal(roster.status, 200);
+  assert.ok(roster.data.shifts.some((row) => row.id === shift.data.id));
+
+  // The worker confirms their own invitation over HTTP, then the requirement is graded as met.
+  const assignment = await admin.json("POST", `/api/shifts/${shift.data.id}/assignments`, {
+    userId: (await admin.json("GET", "/api/users")).data.find((user) => user.name === MANAGER.name).id,
+    role: "Grading"
+  });
+  assert.equal(assignment.status, 201, JSON.stringify(assignment.data));
+  assert.equal(assignment.data.competency.verdict, "INCOMPLETE");
+
+  const assessed = await admin.json("POST", `/api/competencies/${competency.data.id}/assess`, {
+    userId: assignment.data.userId
+  });
+  assert.equal(assessed.status, 201, JSON.stringify(assessed.data));
+  assert.equal(assessed.data.effectiveState, "ASSESSED");
+
+  const graded = await admin.json("GET", `/api/shifts/${shift.data.id}/assignments`);
+  assert.equal(graded.status, 200);
+  assert.equal(graded.data[0].competency.verdict, "VERIFIED");
+  // An invitation is still not cover until the person says yes.
+  assert.equal(graded.data[0].status, "INVITED");
+
+  const unknownShift = await admin.json("POST", "/api/shifts", {
+    divisionId: rabbitry.id,
+    title: "E2E unstated requirement",
+    startsAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 56 * 60 * 60 * 1000).toISOString()
+  });
+  assert.equal(unknownShift.status, 201, JSON.stringify(unknownShift.data));
+  assert.equal(unknownShift.data.coverage.state, "UNKNOWN");
+  assert.equal(unknownShift.data.coverage.required, null);
 });

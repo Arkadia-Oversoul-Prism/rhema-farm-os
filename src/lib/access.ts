@@ -71,6 +71,21 @@ export function divisionScope(ids: string[]): { divisionId: { in: string[] } } {
 }
 
 /**
+ * Assets, media, finished stock, transactions and audit events may be recorded
+ * without a division. Such a row carries no organisation column either, so it
+ * cannot be attributed to a tenant: it stays visible to any actor who can see at
+ * least one division, which is the behaviour that predates this boundary.
+ * Attributing those rows needs an organisation column and a backfill, i.e. a
+ * migration, not a change to this helper. An actor with no visible division sees
+ * none of them.
+ */
+export function withOrgWideRows(
+  ids: string[]
+): { OR: ({ divisionId: { in: string[] } } | { divisionId: null })[] } {
+  return { OR: [{ divisionId: { in: ids } }, { divisionId: null }] };
+}
+
+/**
  * Resolves the division a new operational record must be stamped with.
  *
  * `divisionId` is nullable on several operational models, and every creation

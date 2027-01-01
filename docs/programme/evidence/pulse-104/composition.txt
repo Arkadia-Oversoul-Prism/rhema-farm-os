@@ -1,0 +1,26 @@
+# Composition — measured 2027-01-01T18:13:56Z
+base (pr-28 head): 7315feff784f1c3e8536135ec34874f4051ca63e
+incoming (chain tip): 6186ddf4c468e7297c711cd04015090ce763aafe
+merge base: 1f299d5b4c05a3bb0c522aad4c88a4129f494604
+
+## Conflicted paths in the composition merge
+tests/e2e/workflows.test.mjs  (1 hunk, HEAD side empty)
+
+## Resolution proof 1 — the incoming change there is relative to the base:
+    105 +
+      2 -
+
+## Resolution proof 2 — pr-28's blob is the chain tip's blob minus the workforce node:
+ tests/e2e/workflows.test.mjs | 56 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
++test("P. workforce: a roster is staffed by invitation and confirmation, and an unstated headcount stays unknown", async () => {
+
+## Resolution proof 3 — the composed file equals the chain tip blob:
+IDENTICAL (no invented state)
+
+## Second conflict resolved by design, not by text:
+tests/unit/destructive-database-paths.test.ts was auto-merged to pr-28's exact enumeration (14 users).
+The composed tree has 17 users because canine-certificates, forecasts and workforce adopt the guard —
+which the same file's first test demands. An exact enumeration reddens on the change it asks for.
+Adopted the chain tip's blob (8 required users, none forbidden):
+IDENTICAL to chain tip (parent blob, no invention)

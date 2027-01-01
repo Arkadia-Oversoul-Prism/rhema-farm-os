@@ -1,0 +1,70 @@
+# Pulse 96 — Farm OS validate chain, measured at branch head 8c6c6ac (base main 8c6c6ac)
+
+## Environment
+v24.22.3
+npm notice run rhema-farm-os@0.1.0 npx
+npm notice run 'tsc' --version
+Version 5.9.3
+pg_dump (PostgreSQL) 17.12 (Debian 17.12-0+deb13u1)
+PostgreSQL server: postgres:17 container (disposable, port 5432)
+
+## npm run typecheck
+typecheck exit: 0
+
+## npm run build
+ ✓ Compiled successfully in 4.9s
+
+## npm run test:unit
+ℹ tests 242
+ℹ pass 241
+ℹ fail 1
+
+## npm run test:acceptance
+ℹ tests 24
+ℹ pass 24
+ℹ fail 0
+
+## npm run test:atomic
+ℹ tests 149
+ℹ pass 149
+ℹ fail 0
+
+## npm run test:e2e
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+
+## npm run test:backup
+ℹ tests 14
+ℹ pass 14
+ℹ fail 0
+
+
+=== FINAL RE-RUN at 2027-01-01T09:20:47Z with ambient DATABASE_URL set, as validate.yml sets it ===
+## npm run typecheck
+
+## npm run test:unit
+ℹ tests 242
+ℹ pass 242
+ℹ fail 0
+
+## npm run test:acceptance
+ℹ tests 24
+ℹ pass 24
+ℹ fail 0
+
+## npm run test:atomic
+ℹ tests 149
+ℹ pass 149
+ℹ fail 0
+
+## npm run test:e2e
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+
+## npm run test:backup
+ℹ tests 14
+ℹ pass 14
+ℹ fail 0
+
