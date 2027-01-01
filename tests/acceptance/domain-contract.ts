@@ -129,10 +129,11 @@ const E2E = "tests/e2e/workflows.test.mjs";
 /**
  * The fifteen domains the directive requires of Farm OS, in its order.
  *
- * The declared state is the floor measured at `5aafa0ce`, re-derived from evidence at that
+ * The declared state is the floor measured at `3fccbad`, re-derived from evidence at that
  * revision rather than carried forward: the facilities register (PR #11) had closed domain 2
- * while this table still declared it ABSENT with a gap nobody could action, and domain 11
- * (production and harvest records) had no primary-source record at all.
+ * while this table still declared it ABSENT with a gap nobody could action, domain 11
+ * (production and harvest records) had no primary-source record at all, and domain 7
+ * (inventory and stock) had no item register outside feed ingredients and assets.
  */
 export const FARM_DOMAINS: DomainClaim[] = [
   {
@@ -204,13 +205,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 7,
     title: "Inventory and stock",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["StockMovement", "Ingredient", "InventoryItem"],
+      models: ["StockMovement", "Ingredient", "InventoryItem", "InventoryMovement"],
       routes: ["feed/stock-movements", "feed/ingredients/stock", "inventory"],
-      tests: [E2E]
+      tests: ["tests/atomicity/inventory.test.ts", "tests/unit/inventory-stock.test.ts"]
     },
-    gap: ["No general item or warehouse ledger; stock exists only for feed ingredients and assets"]
+    gap: []
   },
   {
     id: 8,
