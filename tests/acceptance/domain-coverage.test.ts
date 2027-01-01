@@ -56,17 +56,26 @@ test("the measured tally is reported and no domain regressed below the audit bas
   assert.ok(counts.ABSENT <= 1, `ABSENT domains grew to ${counts.ABSENT}; the audit measured 1`);
 });
 
-test("a PRESENT domain resolves every declared item; an ABSENT domain resolves none", () => {
+test("a PRESENT domain resolves every declared item; a domain with no evidence resolves none", () => {
   const present = FARM_DOMAINS.find((domain) => domain.state === "PRESENT");
-  const absent = FARM_DOMAINS.find((domain) => domain.state === "ABSENT");
-  assert.ok(present && absent, "the contract must contain at least one PRESENT and one ABSENT domain");
+  assert.ok(present, "the contract must contain at least one PRESENT domain");
 
   const resolvedPresent = measure(present, corpus);
   assert.equal(resolvedPresent.measured, "PRESENT");
   assert.equal(resolvedPresent.found, resolvedPresent.declared);
   assert.deepEqual(resolvedPresent.missing, { models: [], routes: [], tests: [] });
 
-  const resolvedAbsent = measure(absent, corpus);
+  // `state` is a floor at the base revision and improvement is explicitly allowed, so the
+  // corpus is not required to still contain an ABSENT domain. The "resolves none" leg is a
+  // property of `measure`, demonstrated on a claim with no evidence rather than skipped.
+  const noEvidence: DomainClaim = {
+    id: 98,
+    title: "synthetic domain with no evidence",
+    state: "ABSENT",
+    requires: { models: ["NoSuchModelAnywhere"], routes: ["no-such-route"], tests: ["tests/unit/no-such.test.ts"] },
+    gap: ["synthetic"]
+  };
+  const resolvedAbsent = measure(noEvidence, corpus);
   assert.equal(resolvedAbsent.measured, "ABSENT");
   assert.equal(resolvedAbsent.found, 0);
 });

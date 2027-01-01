@@ -381,6 +381,10 @@ describe("discovery payload", () => {
     assert.equal(data.workspace.installation_state, "ENABLED");
     assert.equal(data.identity.universal_entity, "Person");
     assert.equal(data.identity.universal_role, "ADMIN");
+    // The platform claim is reported next to the mapping it produced, so a proof
+    // can name the subject that was verified rather than only the Farm user.
+    assert.equal(data.claim.subject_ref, "firebase:abc");
+    assert.equal(data.claim.provider, "firebase");
 
     assert.equal(data.counts.divisions, 2);
     assert.equal(data.counts.productions, 3);

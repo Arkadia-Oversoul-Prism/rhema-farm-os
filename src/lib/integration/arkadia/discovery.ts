@@ -80,6 +80,12 @@ export type IntegrationDiscovery = {
     workspace_id: string;
   };
   identity: MappedIdentity;
+  /**
+   * The platform claim that was verified before the mapping was attempted.
+   * Reported alongside the mapping so a proof can name the platform subject it
+   * bound, rather than only the Farm user the binding produced.
+   */
+  claim: ArkadiaClaimIdentity;
   workspace: WorkspaceBinding;
   divisions: { universal_entity: "Resource"; farm_record: FarmDivision }[];
   productions: Projected<"Production", FarmProductionRecord>[];
@@ -213,6 +219,7 @@ export async function discover(
         workspace_id: binding.data.workspace_id
       },
       identity: mapped.data,
+      claim: subject,
       workspace: binding.data,
       divisions: divisions.map(projectDivision),
       ...projected,
