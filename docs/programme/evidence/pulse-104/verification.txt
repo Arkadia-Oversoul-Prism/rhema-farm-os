@@ -1,0 +1,29 @@
+# Verification — composed tree fb8a35a0f3dd3ea1745e548c1a41c93c75aed868
+# measured 2027-01-01T18:14:02Z in a fresh sandbox
+
+Environment reproduced from .github/workflows/validate.yml:
+  PostgreSQL 16 server (docker postgres:16) + client 16.16
+  env: DATABASE_URL/TEST_DATABASE_URL/ATOMIC_DATABASE_URL -> rhema_farm_os_test
+       BACKUP_TEST_ADMIN_URL -> postgres, AUTH_SECRET/AUTH_URL/AUTH_TRUST_HOST as CI sets them
+
+## Migration correctness from empty (D.1 item 15)
+isolated database rhema_migration_test, then: npx prisma migrate deploy && npx prisma migrate status
+  15 migrations found in prisma/migrations
+  All migrations have been successfully applied.
+  Database schema is up to date!
+  (includes the two the chain adds: 20270103120000_farm_forecasts, 20270104120000_workforce_and_responsibilities)
+
+## CI step sequence, executed in order
+npm run typecheck        exit 0 — 0 errors
+npm run build            exit 0 — Compiled successfully (prisma generate + next build)
+npm run test:unit        exit 0 — 279 passed / 279, 13 suites
+npm run test:acceptance  exit 0 — 29 passed / 29
+npm run test:atomic      exit 0 — 192 passed / 192
+npm run test:e2e         exit 0 — 17 passed / 17 (boots the real app; nodes O and P both present)
+npm run test:backup      exit 0 — 14 passed / 14 (dump, restore, rollback)
+
+## Not measured in this sandbox (stated, not claimed)
+  - main's own suite baseline was NOT re-run here; pulse 96 measured it (typecheck 6 errors,
+    unit 238/242, atomic 147/149, e2e 0/15 unable to boot). Absence of the three domains on main
+    is proved structurally in derivation.txt, not by re-running main.
+  - CI: read after the push; recorded in the PR. G5 is UNKNOWN until then.

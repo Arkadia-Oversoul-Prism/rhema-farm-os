@@ -1,0 +1,51 @@
+# Correction — an adapter for Arkadia One already exists on Farm OS main
+# measured 2027-01-01T18:14:06Z at 8c6c6ac
+
+The programme register states: "no adapter exists for Farm OS (the catalogue still reports
+adapter_state: NOT_IMPLEMENTED)". That conflates two things:
+
+ 1. Arkadia's platform_product_registry hard-codes adapter_state as a dataclass default
+    (solspire/platform_product_registry.py:65, adapter_state: str = "NOT_IMPLEMENTED").
+    Nothing derives it from either product repository, so it is a constant, not a measurement.
+ 2. Farm OS main carries a real read-only adapter:
+      scripts/arkadia-integration-proof.ts
+      src/app/api/integration/arkadia/discovery/route.ts
+      src/app/api/integration/arkadia/health/route.ts
+      src/lib/integration/arkadia/client.ts
+      src/lib/integration/arkadia/contract.ts
+      src/lib/integration/arkadia/dependencies.ts
+      src/lib/integration/arkadia/discovery.ts
+      src/lib/integration/arkadia/failures.ts
+      src/lib/integration/arkadia/handler.ts
+      src/lib/integration/arkadia/mapping.ts
+      src/lib/integration/arkadia/port.ts
+      src/lib/integration/arkadia/repository.ts
+      tests/atomicity/arkadia-integration-readers.test.ts
+      tests/unit/arkadia-integration-discovery.test.ts
+      tests/unit/arkadia-integration-mapping.test.ts
+      tests/unit/arkadia-integration-route-wiring.test.ts
+      tests/unit/arkadia-platform-client.test.ts
+
+## The adapter executes on the composed tree
+  tests/unit/arkadia-integration-*.test.ts             83 passed / 83
+  tests/atomicity/arkadia-integration-readers.test.ts  10 passed / 10
+
+## What those nodes actually assert (node names as printed)
+      ✔ the real reader projects a farm organisation into the universal vocabulary (1844.274016ms)
+      ✔ an unmeasured holding is null, not zero, and is not promotable (8.799099ms)
+      ✔ a planned feed batch has no output quantity and is not promotable (8.16947ms)
+      ✔ an unrecognised declared provenance class stays UNKNOWN in the payload (8.23322ms)
+      ✔ pending human decisions are visible as approvals and cannot be enacted here (8.26112ms)
+      ✔ a division-scoped operator reads only its granted division (9.035189ms)
+      ✔ an operator with no grants reads nothing at all (6.37505ms)
+      ✔ identity binding matches a verified email case-insensitively (7.44255ms)
+      ✔ revocation stops discovery before the reader is used (1.62017ms)
+      ✔ discovery mutates nothing (15.325699ms)
+
+## Consequence for the programme
+D.3 read-only proof items 1-4 and 8-9 (identity binding, permission enforcement, tenant
+isolation, discovery, provenance, revocation) have repository-level evidence with executing
+tests. What remains unproven is the deployed leg (G6) and authorised-identity operation (G7),
+not the existence of an adapter. The blocker is mis-stated in the register and should be
+re-stated as: the adapter exists and is tested; what is missing is conformance against the
+live platform and a deployed observation.

@@ -1,0 +1,21 @@
+# Ancestry derivation — measured 2027-01-01T18:13:53Z
+# Repository: Arkadia-Oversoul-Prism/rhema-farm-os
+# main = 8c6c6ac8bdc12fde404cd7c346ca11f01934f3ef
+
+## Each stranded head vs origin/main
+compose/farm-queue-01                              c6ea0b1  NOT-ON-MAIN
+fix/farmos-e2e-record-division-01                  b209e4e  NOT-ON-MAIN
+feat/farmos-canine-operations-01                   bdd2b80  NOT-ON-MAIN
+feat/farmos-reporting-forecasting                  6186ddf  NOT-ON-MAIN
+feat/farmos-workforce-domain-09                    0959ffc  NOT-ON-MAIN
+
+## PR merge commits recorded by GitHub, and whether main contains them
+c6ea0b1  ABSENT from main
+b209e4e  ABSENT from main
+bdd2b80  ABSENT from main
+6186ddf  ABSENT from main
+
+## Domain file presence: main vs composed tree
+canine       main=1   composed=7  
+forecast     main=0   composed=8  
+workforce    main=0   composed=7  
