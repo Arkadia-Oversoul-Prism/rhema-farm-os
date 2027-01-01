@@ -1,0 +1,28 @@
+## migration and build evidence — pulse 59
+
+$ npx prisma migrate deploy   # empty database farmos_head, every checked-in migration (11 directories, 10 before this slice)
+11 migrations found in prisma/migrations
+
+$ npx prisma migrate status
+
+11 migrations found in prisma/migrations
+
+Database schema is up to date!
+
+# residual drift after every migration, against the current schema
+lines: 48
+statements touching AICapture*/KnowledgeCapture: 0
+statements touching Aquaculture (pre-existing naming drift): 16
+
+# the same drift, measured on the base tree (schema WITHOUT this change, database WITHOUT this migration)
+lines: 48
+IDENTICAL to the post-migration residual => this migration introduces no new drift
+
+$ npm run build   # node scripts/production-migrations.mjs (no-op: VERCEL_ENV is not production) && prisma generate && next build
+EXIT=0
+ ✓ Compiled successfully in 4.8s
+├ ƒ /api/ai-capture/runs                                   356 B         103 kB
+├ ƒ /api/ai-capture/runs/[id]                              356 B         103 kB
+├ ƒ /api/ai-capture/suggestions/[id]/review                356 B         103 kB
+├ ƒ /api/knowledge-captures                                356 B         103 kB
+├ ƒ /api/knowledge-captures/[id]                           356 B         103 kB

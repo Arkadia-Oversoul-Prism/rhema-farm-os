@@ -1,0 +1,8 @@
+### control: control-03-accept-an-unread-value
+planted in: src/lib/ai-capture/review.ts
+✖ unknown is not zero: a proposal with an unread value cannot be accepted unchanged (28.3262ms)
+ℹ tests 22
+ℹ pass 21
+ℹ fail 1
+✖ failing tests:
+✖ unknown is not zero: a proposal with an unread value cannot be accepted unchanged (28.3262ms)

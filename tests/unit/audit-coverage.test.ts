@@ -91,7 +91,11 @@ const EXPECTED_ACTIONS = [
   "supplier.create",
   "task.complete",
   "task.create",
-  "user.create"
+  "user.create",
+  "ai_capture.run.request",
+  "ai_capture.suggestion.accept",
+  "ai_capture.suggestion.reject",
+  "knowledge_capture.record"
 ].sort();
 
 function serviceSources() {

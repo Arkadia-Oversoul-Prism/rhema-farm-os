@@ -1,0 +1,8 @@
+### control: control-01-unknown-may-carry-a-value
+planted in: src/lib/ai-capture/proposal.ts
+✖ unknown is not zero: a field declared unknown cannot carry a value (2.51861ms)
+ℹ tests 30
+ℹ pass 29
+ℹ fail 1
+✖ failing tests:
+✖ unknown is not zero: a field declared unknown cannot carry a value (2.51861ms)

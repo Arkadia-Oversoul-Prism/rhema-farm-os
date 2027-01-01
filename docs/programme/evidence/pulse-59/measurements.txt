@@ -1,0 +1,24 @@
+## pulse 59 measurements — farm OS domain 14
+## base 45a03db (head of the farm stack #14->#15->#16->#17)
+## sandbox: disposable postgres:16 container on 127.0.0.1:55432; ambient DATABASE_URL (an unrelated Neon host) unset for every command
+
+$ npx tsc --noEmit
+EXIT=0
+
+$ npm run test:unit
+ℹ tests 211
+ℹ pass 211
+ℹ fail 0
+ℹ skipped 0
+
+$ npm run test:acceptance
+ℹ tests 24
+ℹ pass 24
+ℹ fail 0
+ℹ skipped 0
+
+$ node --import tsx --test --test-concurrency=1 tests/atomicity/*.test.ts
+ℹ tests 125
+ℹ pass 125
+ℹ fail 0
+ℹ skipped 0
