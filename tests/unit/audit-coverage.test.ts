@@ -59,6 +59,7 @@ const EXPECTED_ACTIONS = [
   "facility.maintenance.record",
   "facility.update",
   "finance.transaction.review",
+  "forecast.generate",
   "harvest.create",
   "harvest.dispute",
   "harvest.verify",

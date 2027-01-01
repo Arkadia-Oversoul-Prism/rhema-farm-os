@@ -313,6 +313,7 @@ model Division {
   purchaseOrders        PurchaseOrder[]
   aiCaptureRuns         AICaptureRun[]
   knowledgeCaptures     KnowledgeCapture[]
+  forecasts             Forecast[]
 
   @@unique([orgId, code])
 }
@@ -459,6 +460,7 @@ model User {
   requestedCaptures            AICaptureRun[]                @relation("CaptureRequester")
   reviewedSuggestions          AICaptureSuggestion[]         @relation("CaptureReviewer")
   confirmedCaptures            KnowledgeCapture[]            @relation("CaptureConfirmer")
+  generatedForecasts           Forecast[]                    @relation("ForecastGenerator")
 }
 
 model DivisionAccess {
@@ -1709,4 +1711,56 @@ model KnowledgeCapture {
   @@index([divisionId, confirmedAt])
   @@index([provenance, verification])
   @@index([subjectType, subjectId])
+}
+
+/// A forecast is derived, never observed. It records the sample it was derived from, the
+/// assumption it makes, and refuses to produce a number when the sample cannot support one.
+/// It is not an operational record and must never be read as a confirmed measurement.
+enum ForecastMetric {
+  MORTALITY
+  HARVEST_YIELD
+  FEED_CONSUMPTION
+}
+
+enum ForecastMethod {
+  MOVING_AVERAGE
+  LINEAR_TREND
+}
+
+/// `INSUFFICIENT` is a recorded outcome, not an error: the attempt is kept with the reason it
+/// could not project, so "we do not know" is visible in the data instead of reading as zero.
+enum ForecastState {
+  PROJECTED
+  INSUFFICIENT
+}
+
+model Forecast {
+  id             String         @id @default(cuid())
+  divisionId     String
+  division       Division       @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  metric         ForecastMetric
+  method         ForecastMethod
+  state          ForecastState
+  basisFrom      DateTime
+  basisTo        DateTime
+  horizonDays    Int
+  /// Calendar days in the basis window, and how many of them a daily report actually observed.
+  expectedDays   Int
+  observedDays   Int
+  observations   Int
+  observedTotal  Decimal?       @db.Decimal(14, 3)
+  projectedTotal Decimal?       @db.Decimal(14, 3)
+  lowerBound     Decimal?       @db.Decimal(14, 3)
+  upperBound     Decimal?       @db.Decimal(14, 3)
+  unit           String?
+  /// The daily sample the projection was computed from, so the number can be re-derived.
+  basis          Json?
+  assumption     String?
+  gap            String?
+  generatedById  String?
+  generatedBy    User?          @relation("ForecastGenerator", fields: [generatedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime       @default(now())
+
+  @@index([divisionId, metric, createdAt])
+  @@index([state])
 }
