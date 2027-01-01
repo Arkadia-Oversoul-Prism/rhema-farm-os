@@ -74,14 +74,6 @@ function rule<T>(work: () => T): T {
   }
 }
 
-async function actorOrgId(actor: Actor): Promise<string> {
-  const user = requireFound(
-    await prisma.user.findUnique({ where: { id: actor.id }, select: { orgId: true } }),
-    "Your account is no longer active."
-  );
-  return user.orgId;
-}
-
 /**
  * Division access alone is not tenancy. `assertDivisionAccess` short-circuits for
  * an administrator, so an administrator of a *different* organisation would pass
@@ -91,7 +83,7 @@ async function actorOrgId(actor: Actor): Promise<string> {
  */
 async function assertOwnOrganisation(actor: Actor, divisionId: string): Promise<void> {
   const division = await prisma.division.findUnique({ where: { id: divisionId }, select: { orgId: true } });
-  if (!division || division.orgId !== (await actorOrgId(actor))) {
+  if (!division || division.orgId !== (actor.orgId)) {
     throw new NotFoundError("Harvest not found.");
   }
 }
@@ -124,7 +116,7 @@ export async function createHarvest(actor: Actor, input: unknown) {
   await requireWriteAccess(actor, data.divisionId);
 
   const division = requireFound(
-    await prisma.division.findFirst({ where: { id: data.divisionId, orgId: await actorOrgId(actor) } }),
+    await prisma.division.findFirst({ where: { id: data.divisionId, orgId: actor.orgId } }),
     "Division not found."
   );
 
@@ -210,7 +202,7 @@ async function buildWhere(actor: Actor, filters: HarvestFilters): Promise<Prisma
 
   const where: Prisma.HarvestRecordWhereInput = {
     ...scope,
-    division: { orgId: await actorOrgId(actor) }
+    division: { orgId: actor.orgId }
   };
   if (filters.divisionId) where.divisionId = filters.divisionId;
   if (filters.cycleId) where.cycleId = filters.cycleId;

@@ -281,7 +281,7 @@ const decimalToNumber = (value: unknown): number | null => {
 export async function listFacilityRegister(actor: Actor, divisionId?: string) {
   if (divisionId) await assertDivisionAccess(actor, divisionId, "READ");
   const ids = divisionId ? [divisionId] : await visibleDivisionIds(actor);
-  const where = ids === null ? {} : { divisionId: { in: ids } };
+  const where = { divisionId: { in: ids } };
 
   const rows = await prisma.location.findMany({
     where,
@@ -359,7 +359,7 @@ export async function listMaintenanceQueue(actor: Actor, options: { limit?: numb
   const ids = await visibleDivisionIds(actor);
   const rows = await prisma.facilityMaintenance.findMany({
     where: {
-      location: ids === null ? {} : { divisionId: { in: ids } }
+      location: { divisionId: { in: ids } }
     },
     orderBy: [{ verification: "asc" }, { performedAt: "desc" }],
     take: Math.min(Math.max(options.limit ?? 40, 1), 200),

@@ -50,6 +50,7 @@ const REPORTED_CAPABILITIES: Capability[] = [
 function toActor(record: FarmActorRecord): Actor {
   return {
     id: record.id,
+    orgId: record.orgId,
     name: record.name,
     role: record.role,
     canAccessRecipes: record.canAccessRecipes,

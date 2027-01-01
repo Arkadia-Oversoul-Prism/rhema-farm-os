@@ -109,11 +109,11 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
-  manager = { id: managerUser.id, name: managerUser.name, role: "OPERATIONS_MANAGER", canAccessRecipes: false, canAccessFinance: false };
-  marketing = { id: marketingUser.id, name: marketingUser.name, role: "MARKETING", canAccessRecipes: false, canAccessFinance: false };
-  executive = { id: executiveUser.id, name: executiveUser.name, role: "EXECUTIVE", canAccessRecipes: false, canAccessFinance: false };
-  outsider = { id: outsiderUser.id, name: outsiderUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, orgId: adminUser.orgId, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  manager = { id: managerUser.id, orgId: managerUser.orgId, name: managerUser.name, role: "OPERATIONS_MANAGER", canAccessRecipes: false, canAccessFinance: false };
+  marketing = { id: marketingUser.id, orgId: marketingUser.orgId, name: marketingUser.name, role: "MARKETING", canAccessRecipes: false, canAccessFinance: false };
+  executive = { id: executiveUser.id, orgId: executiveUser.orgId, name: executiveUser.name, role: "EXECUTIVE", canAccessRecipes: false, canAccessFinance: false };
+  outsider = { id: outsiderUser.id, orgId: outsiderUser.orgId, name: outsiderUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
 
   locationA = (await prisma.location.create({ data: { divisionId: divisionA, name: "Rabbitry A" } })).id;
   locationB = (await prisma.location.create({ data: { divisionId: divisionB, name: "Pond B" } })).id;

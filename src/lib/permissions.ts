@@ -2,6 +2,7 @@ export type Role = "ADMIN" | "EXECUTIVE" | "OPERATIONS_MANAGER" | "MARKETING";
 
 export type Actor = {
   id: string;
+  orgId: string;
   name: string;
   role: Role;
   canAccessRecipes: boolean;

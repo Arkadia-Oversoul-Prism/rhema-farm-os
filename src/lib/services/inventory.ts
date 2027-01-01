@@ -94,14 +94,6 @@ function rule<T>(work: () => T): T {
   }
 }
 
-async function actorOrgId(actor: Actor): Promise<string> {
-  const user = requireFound(
-    await prisma.user.findUnique({ where: { id: actor.id }, select: { orgId: true } }),
-    "Your account is no longer active."
-  );
-  return user.orgId;
-}
-
 /**
  * Division access alone is not tenancy: `assertDivisionAccess` short-circuits for
  * an org-wide role, so an administrator of another organisation would pass it.
@@ -113,7 +105,7 @@ async function assertOwnOrganisation(actor: Actor, divisionId: string): Promise<
     where: { id: divisionId },
     select: { orgId: true }
   });
-  if (!division || division.orgId !== (await actorOrgId(actor))) {
+  if (!division || division.orgId !== (actor.orgId)) {
     throw new NotFoundError("Inventory item not found.");
   }
 }
@@ -141,7 +133,7 @@ export async function createInventoryItem(actor: Actor, input: unknown) {
 
   const division = requireFound(
     await prisma.division.findFirst({
-      where: { id: data.divisionId, orgId: await actorOrgId(actor) },
+      where: { id: data.divisionId, orgId: actor.orgId },
       select: { id: true }
     }),
     "Division not found."
@@ -198,7 +190,7 @@ async function buildWhere(actor: Actor, filters: InventoryFilters): Promise<Pris
 
   const where: Prisma.InventoryItemWhereInput = {
     ...scope,
-    division: { orgId: await actorOrgId(actor) }
+    division: { orgId: actor.orgId }
   };
   if (filters.divisionId) where.divisionId = filters.divisionId;
   if (filters.category) where.category = filters.category;
