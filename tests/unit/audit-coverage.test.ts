@@ -17,6 +17,9 @@ const CALLER_AUDITED = new Map([
 // Every audit action the service layer is expected to emit. Adding a material
 // mutation without an action here fails the test.
 const EXPECTED_ACTIONS = [
+  "animal.certificate.record",
+  "animal.certificate.reject",
+  "animal.certificate.verify",
   "animal.create",
   "animal.health.record",
   "animal.move",

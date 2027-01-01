@@ -53,10 +53,10 @@ test("the measured tally is reported and no domain regressed below the audit bas
   const counts = tally(FARM_DOMAINS, corpus);
   assert.equal(counts.PRESENT + counts.PARTIAL + counts.ABSENT, 15);
   // Floors measured at `3fccbad`: 10 PRESENT / 5 PARTIAL / 0 ABSENT, 11 PRESENT once domain 8
-  // (procurement) closed, and 12 once domain 14 (AI-assisted capture with human verification)
-  // closed. A floor, not an equality, so completing another domain is a pass rather than a
-  // test failure.
-  assert.ok(counts.PRESENT >= 12, `PRESENT domains fell to ${counts.PRESENT}; the audit measured 12`);
+  // (procurement) closed, 12 once domain 14 (AI-assisted capture with human verification)
+  // closed, and 13 once domain 5 (canine operations) closed. A floor, not an equality, so
+  // completing another domain is a pass rather than a test failure.
+  assert.ok(counts.PRESENT >= 13, `PRESENT domains fell to ${counts.PRESENT}; the audit measured 13`);
   assert.ok(counts.ABSENT <= 0, `ABSENT domains grew to ${counts.ABSENT}; the audit measured 0`);
 });
 

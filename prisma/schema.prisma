@@ -29,6 +29,30 @@ enum VerificationStatus {
   DISPUTED
 }
 
+/// Canine operational records (directive domain 5). A certificate is a *claim* backed by a
+/// document, and its status records who decided that claim — never the act of recording it.
+enum CertificateKind {
+  PEDIGREE
+  REGISTRATION
+  HEALTH
+  VACCINATION
+  TRAINING
+}
+
+/// The provenance of the supporting record. `NONE` is a deliberately named state and not a
+/// zero: a claim with no supporting record is unknown evidence, not absent evidence.
+enum CertificateEvidence {
+  NONE
+  DOCUMENT
+  PHOTOGRAPH
+}
+
+enum CertificateStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
 enum OwnerType {
   COMPANY
   INDIVIDUAL
@@ -550,9 +574,42 @@ model Animal {
   healthEvents    HealthEvent[]
   movements       AnimalMovement[]
   orderItems      OrderItem[]
+  certificates    AnimalCertificate[]
 
   @@unique([divisionId, tag])
   @@index([species, status])
+}
+
+/// A pedigree, registration, health, vaccination or training claim about one animal.
+///
+/// `status` is `PENDING` on creation and only a holder of `asset:verify` may move it, so
+/// recording a claim is never the same act as confirming it. `VERIFIED` and `REJECTED` are
+/// terminal: a rejection is an act that a later verification would void, so a re-claim is a
+/// new row rather than a status change.
+model AnimalCertificate {
+  id              String              @id @default(cuid())
+  animalId        String
+  animal          Animal              @relation(fields: [animalId], references: [id], onDelete: Cascade)
+  kind            CertificateKind
+  issuer          String
+  reference       String?
+  issuedAt        DateTime
+  expiresAt       DateTime?
+  evidence        CertificateEvidence @default(NONE)
+  status          CertificateStatus   @default(PENDING)
+  notes           String?
+  verifiedById    String?
+  verifiedAt      DateTime?
+  rejectionReason String?
+  recordedById    String
+  createdAt       DateTime            @default(now())
+
+  // `reference` is nullable, and Postgres treats nulls as distinct, so an unreferenced
+  // claim is deliberately unconstrained: it cannot be deduplicated without inventing an
+  // identity for it. A referenced claim cannot be entered twice.
+  @@unique([animalId, kind, issuer, reference])
+  @@index([animalId, kind])
+  @@index([animalId, status])
 }
 
 model AnimalGroup {
