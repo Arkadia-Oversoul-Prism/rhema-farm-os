@@ -107,10 +107,16 @@ test("the guard is actually used by the write paths that exist", () => {
 
   assert.deepEqual(users, [
     "prisma/seed.ts",
+    "tests/atomicity/ai-capture.test.ts",
     "tests/atomicity/arkadia-integration-readers.test.ts",
     "tests/atomicity/audit.test.ts",
     "tests/atomicity/facilities.test.ts",
+    "tests/atomicity/harvests.test.ts",
     "tests/atomicity/historical-import.test.ts",
+    "tests/atomicity/inventory.test.ts",
+    "tests/atomicity/org-isolation.test.ts",
+    "tests/atomicity/procurement.test.ts",
+    "tests/atomicity/record-ownership.test.ts",
     "tests/backup/backup.test.mjs",
     "tests/e2e/harness.mjs",
     "tests/unit/database-safety.test.ts",
