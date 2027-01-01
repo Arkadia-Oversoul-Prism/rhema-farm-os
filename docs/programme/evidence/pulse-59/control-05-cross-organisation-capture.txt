@@ -1,0 +1,12 @@
+### control: control-05-cross-organisation-capture
+planted in: src/lib/services/ai-capture.ts
+✖ an operator outside the division cannot capture into it (9.664169ms)
+✖ a division without access cannot be read, and listing is scoped to what the actor may see (13.51786ms)
+✖ a recorded capture is readable by an operator in its division and refused to anyone else (11.205369ms)
+ℹ tests 22
+ℹ pass 19
+ℹ fail 3
+✖ failing tests:
+✖ an operator outside the division cannot capture into it (9.664169ms)
+✖ a division without access cannot be read, and listing is scoped to what the actor may see (13.51786ms)
+✖ a recorded capture is readable by an operator in its division and refused to anyone else (11.205369ms)

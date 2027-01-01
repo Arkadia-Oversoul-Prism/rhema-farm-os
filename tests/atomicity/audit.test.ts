@@ -116,9 +116,10 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, orgId: adminUser.orgId, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
   manager = {
     id: managerUser.id,
+    orgId: managerUser.orgId,
     name: managerUser.name,
     role: "OPERATIONS_MANAGER",
     canAccessRecipes: false,
@@ -138,7 +139,9 @@ before(async () => {
     }
   });
 
-  const customer = await prisma.customer.create({ data: { name: "Atomic Buyer", createdById: managerUser.id } });
+  const customer = await prisma.customer.create({
+    data: { orgId: org.id, name: "Atomic Buyer", createdById: managerUser.id }
+  });
   customerId = customer.id;
 
   const animal = await prisma.animal.create({
@@ -158,6 +161,7 @@ before(async () => {
   });
   marketing = {
     id: marketingUser.id,
+    orgId: marketingUser.orgId,
     name: marketingUser.name,
     role: "MARKETING",
     canAccessRecipes: false,

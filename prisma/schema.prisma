@@ -253,35 +253,42 @@ model Organisation {
   createdAt DateTime   @default(now())
   divisions Division[]
   users     User[]
+  customers Customer[]
 }
 
 model Division {
-  id          String           @id @default(cuid())
-  orgId       String
-  org         Organisation     @relation(fields: [orgId], references: [id], onDelete: Restrict)
-  name        String
-  code        String
-  description String?
-  isActive    Boolean          @default(true)
-  createdAt   DateTime         @default(now())
-  locations   Location[]
-  accesses    DivisionAccess[]
-  assets      Asset[]
-  animals     Animal[]
-  groups      AnimalGroup[]
-  breeding    BreedingEvent[]
-  litters     Litter[]
-  aquaUnits   AquacultureUnit[]
-  aquaStockCohorts AquacultureStockCohort[]
+  id                    String                        @id @default(cuid())
+  orgId                 String
+  org                   Organisation                  @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  name                  String
+  code                  String
+  description           String?
+  isActive              Boolean                       @default(true)
+  createdAt             DateTime                      @default(now())
+  locations             Location[]
+  accesses              DivisionAccess[]
+  assets                Asset[]
+  animals               Animal[]
+  groups                AnimalGroup[]
+  breeding              BreedingEvent[]
+  litters               Litter[]
+  aquaUnits             AquacultureUnit[]
+  aquaStockCohorts      AquacultureStockCohort[]
   aquaHoldingsSnapshots AquacultureHoldingsSnapshot[]
-  batches     ProductionBatch[]
-  products    Product[]
-  orders      Order[]
-  transactions Transaction[]
-  reports     DailyReport[]
-  tasks       Task[]
-  media       Media[]
-  stockMovements StockMovement[]
+  batches               ProductionBatch[]
+  products              Product[]
+  orders                Order[]
+  transactions          Transaction[]
+  reports               DailyReport[]
+  tasks                 Task[]
+  media                 Media[]
+  stockMovements        StockMovement[]
+  harvests              HarvestRecord[]
+  inventoryItems        InventoryItem[]
+  supplierEngagements   SupplierEngagement[]
+  purchaseOrders        PurchaseOrder[]
+  aiCaptureRuns         AICaptureRun[]
+  knowledgeCaptures     KnowledgeCapture[]
 
   @@unique([orgId, code])
 }
@@ -303,6 +310,39 @@ enum FacilityStatus {
   OPERATIONAL
   UNDER_MAINTENANCE
   DECOMMISSIONED
+}
+
+enum HarvestProvenance {
+  PRIMARY
+  RECONSTRUCTED
+  IMPORTED
+  DERIVED
+}
+
+enum HarvestQuantityStatus {
+  MEASURED
+  ESTIMATED
+  UNKNOWN
+}
+
+/// A movement kind decides the sign, so `quantity` is always a positive magnitude
+/// and a row can never mean two different things. `SURPLUS` is a stock-take
+/// discovery, not a purchase: it adds stock without claiming a supplier receipt.
+enum InventoryMovementKind {
+  RECEIPT
+  SURPLUS
+  ISSUE
+  ADJUSTMENT
+}
+
+/// Deliberately a separate enum from `HarvestProvenance` even though the members
+/// match: a payload that says "harvest provenance" about a stock row is a lie the
+/// type system should not permit.
+enum InventoryProvenance {
+  PRIMARY
+  RECONSTRUCTED
+  IMPORTED
+  DERIVED
 }
 
 enum MaintenanceKind {
@@ -342,6 +382,7 @@ model Location {
   units       AquacultureUnit[]
   reports     DailyReport[]
   maintenance FacilityMaintenance[]
+  harvests    HarvestRecord[]
 
   @@unique([divisionId, name])
   @@index([parentId])
@@ -370,25 +411,30 @@ model FacilityMaintenance {
 }
 
 model User {
-  id               String           @id @default(cuid())
-  orgId            String
-  org              Organisation     @relation(fields: [orgId], references: [id], onDelete: Restrict)
-  name             String
-  email            String           @unique
-  passwordHash     String
-  role             Role
-  isActive         Boolean          @default(true)
-  canAccessRecipes Boolean          @default(false)
-  canAccessFinance Boolean          @default(false)
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
-  divisionAccess   DivisionAccess[]
-  reports          DailyReport[]
-  auditEvents      AuditEvent[]
-  batches          ProductionBatch[]
-  transactions     Transaction[]
-  media            Media[]
+  id                           String                        @id @default(cuid())
+  orgId                        String
+  org                          Organisation                  @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  name                         String
+  email                        String                        @unique
+  passwordHash                 String
+  role                         Role
+  isActive                     Boolean                       @default(true)
+  canAccessRecipes             Boolean                       @default(false)
+  canAccessFinance             Boolean                       @default(false)
+  createdAt                    DateTime                      @default(now())
+  updatedAt                    DateTime                      @updatedAt
+  divisionAccess               DivisionAccess[]
+  reports                      DailyReport[]
+  auditEvents                  AuditEvent[]
+  batches                      ProductionBatch[]
+  transactions                 Transaction[]
+  media                        Media[]
   verifiedAquacultureSnapshots AquacultureHoldingsSnapshot[] @relation("AquacultureSnapshotVerifier")
+  recordedHarvests             HarvestRecord[]               @relation("HarvestRecorder")
+  decidedHarvests              HarvestRecord[]               @relation("HarvestDecider")
+  requestedCaptures            AICaptureRun[]                @relation("CaptureRequester")
+  reviewedSuggestions          AICaptureSuggestion[]         @relation("CaptureReviewer")
+  confirmedCaptures            KnowledgeCapture[]            @relation("CaptureConfirmer")
 }
 
 model DivisionAccess {
@@ -404,62 +450,62 @@ model DivisionAccess {
 }
 
 model Asset {
-  id                 String             @id @default(cuid())
+  id                 String              @id @default(cuid())
   divisionId         String?
-  division           Division?          @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  division           Division?           @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   locationId         String?
-  location           Location?          @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  location           Location?           @relation(fields: [locationId], references: [id], onDelete: SetNull)
   name               String
   category           String
   identifier         String?
-  ownerType          OwnerType          @default(UNKNOWN)
+  ownerType          OwnerType           @default(UNKNOWN)
   ownerName          String?
   custodianName      String?
   useAuthority       String?
   ownershipEvidence  String?
-  verificationStatus VerificationStatus @default(PENDING)
+  verificationStatus VerificationStatus  @default(PENDING)
   notes              String?
   createdById        String?
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
   agreements         AssetUseAgreement[]
 
   @@index([divisionId])
 }
 
 model AssetUseAgreement {
-  id          String   @id @default(cuid())
-  assetId     String
-  asset       Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  id           String    @id @default(cuid())
+  assetId      String
+  asset        Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
   counterparty String
-  terms       String?
-  startsOn    DateTime?
-  endsOn      DateTime?
-  status      String   @default("ACTIVE")
-  createdAt   DateTime @default(now())
+  terms        String?
+  startsOn     DateTime?
+  endsOn       DateTime?
+  status       String    @default("ACTIVE")
+  createdAt    DateTime  @default(now())
 }
 
 model Media {
-  id          String        @id @default(cuid())
-  filename    String
-  mimeType    String
-  size        Int
-  storageKey  String        @unique
-  kind        MediaKind     @default(PHOTO)
-  divisionId  String?
-  division    Division?     @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  id           String                @id @default(cuid())
+  filename     String
+  mimeType     String
+  size         Int
+  storageKey   String                @unique
+  kind         MediaKind             @default(PHOTO)
+  divisionId   String?
+  division     Division?             @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   uploadedById String
-  uploadedBy  User          @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
-  createdAt   DateTime      @default(now())
+  uploadedBy   User                  @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt    DateTime              @default(now())
   dailyReports DailyReport[]
   transactions Transaction[]
-  incidents   AquacultureIncident[]
+  incidents    AquacultureIncident[]
 
   @@index([divisionId])
 }
 
 model Breed {
-  id      String   @id @default(cuid())
+  id      String        @id @default(cuid())
   species Species
   name    String
   notes   String?
@@ -470,62 +516,62 @@ model Breed {
 }
 
 model Animal {
-  id             String        @id @default(cuid())
-  divisionId     String
-  division       Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  locationId     String?
-  location       Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  species        Species
-  tag            String
-  name           String?
-  breedId        String?
-  breed          Breed?        @relation(fields: [breedId], references: [id], onDelete: SetNull)
-  sex            Sex           @default(UNKNOWN)
-  dateOfBirth    DateTime?
-  status         AnimalStatus  @default(AVAILABLE)
-  isBreedingStock Boolean      @default(false)
-  forSale        Boolean       @default(false)
-  price          Decimal?      @db.Decimal(12, 2)
-  ownerType      OwnerType     @default(UNKNOWN)
-  ownerName      String?
-  custodianName  String?
-  sireId         String?
-  sire           Animal?       @relation("Sire", fields: [sireId], references: [id], onDelete: SetNull)
-  siredOffspring Animal[]      @relation("Sire")
-  damId          String?
-  dam            Animal?       @relation("Dam", fields: [damId], references: [id], onDelete: SetNull)
-  damOffspring   Animal[]      @relation("Dam")
-  litterId       String?
-  litter         Litter?       @relation(fields: [litterId], references: [id], onDelete: SetNull)
-  notes          String?
-  createdById    String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  healthEvents   HealthEvent[]
-  movements      AnimalMovement[]
-  orderItems     OrderItem[]
+  id              String           @id @default(cuid())
+  divisionId      String
+  division        Division         @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId      String?
+  location        Location?        @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  species         Species
+  tag             String
+  name            String?
+  breedId         String?
+  breed           Breed?           @relation(fields: [breedId], references: [id], onDelete: SetNull)
+  sex             Sex              @default(UNKNOWN)
+  dateOfBirth     DateTime?
+  status          AnimalStatus     @default(AVAILABLE)
+  isBreedingStock Boolean          @default(false)
+  forSale         Boolean          @default(false)
+  price           Decimal?         @db.Decimal(12, 2)
+  ownerType       OwnerType        @default(UNKNOWN)
+  ownerName       String?
+  custodianName   String?
+  sireId          String?
+  sire            Animal?          @relation("Sire", fields: [sireId], references: [id], onDelete: SetNull)
+  siredOffspring  Animal[]         @relation("Sire")
+  damId           String?
+  dam             Animal?          @relation("Dam", fields: [damId], references: [id], onDelete: SetNull)
+  damOffspring    Animal[]         @relation("Dam")
+  litterId        String?
+  litter          Litter?          @relation(fields: [litterId], references: [id], onDelete: SetNull)
+  notes           String?
+  createdById     String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  healthEvents    HealthEvent[]
+  movements       AnimalMovement[]
+  orderItems      OrderItem[]
 
   @@unique([divisionId, tag])
   @@index([species, status])
 }
 
 model AnimalGroup {
-  id             String   @id @default(cuid())
-  divisionId     String
-  division       Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  locationId     String?
-  location       Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  species        Species
-  label          String
-  breedId        String?
-  breed          Breed?   @relation(fields: [breedId], references: [id], onDelete: SetNull)
-  count          Int
-  avgWeightKg    Decimal? @db.Decimal(8, 3)
-  availableForSale Boolean @default(false)
-  pricePerUnit   Decimal? @db.Decimal(12, 2)
-  notes          String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String    @id @default(cuid())
+  divisionId       String
+  division         Division  @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId       String?
+  location         Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  species          Species
+  label            String
+  breedId          String?
+  breed            Breed?    @relation(fields: [breedId], references: [id], onDelete: SetNull)
+  count            Int
+  avgWeightKg      Decimal?  @db.Decimal(8, 3)
+  availableForSale Boolean   @default(false)
+  pricePerUnit     Decimal?  @db.Decimal(12, 2)
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@unique([divisionId, label])
 }
@@ -560,20 +606,20 @@ model AnimalMovement {
 }
 
 model BreedingEvent {
-  id             String         @id @default(cuid())
-  divisionId     String
-  division       Division       @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  species        Species
-  damId          String?
-  sireId         String?
-  occurredAt     DateTime
-  method         String?
-  status         BreedingStatus @default(PLANNED)
+  id              String         @id @default(cuid())
+  divisionId      String
+  division        Division       @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  species         Species
+  damId           String?
+  sireId          String?
+  occurredAt      DateTime
+  method          String?
+  status          BreedingStatus @default(PLANNED)
   expectedBirthAt DateTime?
-  notes          String?
-  recordedById   String
-  createdAt      DateTime       @default(now())
-  litters        Litter[]
+  notes           String?
+  recordedById    String
+  createdAt       DateTime       @default(now())
+  litters         Litter[]
 
   @@index([divisionId, occurredAt])
 }
@@ -598,38 +644,37 @@ model Litter {
 }
 
 model AquacultureUnit {
-  id         String        @id @default(cuid())
-  divisionId String
-  division   Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  locationId String?
-  location   Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  name       String
-  type       AquaUnitType
-  capacity   Int?
-  notes      String?
-  isActive   Boolean       @default(true)
-  createdAt  DateTime      @default(now())
-  cycles     AquacultureCycle[]
-  observations AquacultureObservation[]
-  incidents  AquacultureIncident[]
-  inspections AquacultureInspection[]
+  id            String                    @id @default(cuid())
+  divisionId    String
+  division      Division                  @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId    String?
+  location      Location?                 @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  name          String
+  type          AquaUnitType
+  capacity      Int?
+  notes         String?
+  isActive      Boolean                   @default(true)
+  createdAt     DateTime                  @default(now())
+  cycles        AquacultureCycle[]
+  observations  AquacultureObservation[]
+  incidents     AquacultureIncident[]
+  inspections   AquacultureInspection[]
   feedingEvents AquacultureFeedingEvent[]
-  treatments AquacultureTreatment[]
-  holdings AquacultureHolding[]
+  treatments    AquacultureTreatment[]
+  holdings      AquacultureHolding[]
 
   @@unique([divisionId, name])
 }
 
-
 model AquacultureStockCohort {
-  id         String   @id
+  id         String               @id
   divisionId String
-  division   Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  division   Division             @relation(fields: [divisionId], references: [id], onDelete: Restrict)
   label      String
-  species    String   @default("Catfish")
+  species    String               @default("Catfish")
   stage      String
   provenance Json
-  createdAt  DateTime @default(now())
+  createdAt  DateTime             @default(now())
   holdings   AquacultureHolding[]
 
   @@unique([divisionId, label])
@@ -637,16 +682,16 @@ model AquacultureStockCohort {
 }
 
 model AquacultureHoldingsSnapshot {
-  id           String @id
+  id           String                          @id
   divisionId   String
-  division     Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  division     Division                        @relation(fields: [divisionId], references: [id], onDelete: Restrict)
   asOf         DateTime
   verification AquacultureSnapshotVerification @default(UNVERIFIED)
   source       Json
   verifiedById String?
-  verifiedBy   User? @relation("AquacultureSnapshotVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedBy   User?                           @relation("AquacultureSnapshotVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
   verifiedAt   DateTime?
-  createdAt    DateTime @default(now())
+  createdAt    DateTime                        @default(now())
   holdings     AquacultureHolding[]
 
   @@unique([divisionId, asOf])
@@ -654,20 +699,20 @@ model AquacultureHoldingsSnapshot {
 }
 
 model AquacultureHolding {
-  id             String @id
+  id             String                      @id
   snapshotId     String
   snapshot       AquacultureHoldingsSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
   unitId         String
-  unit           AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  unit           AquacultureUnit             @relation(fields: [unitId], references: [id], onDelete: Restrict)
   cohortId       String?
-  cohort         AquacultureStockCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  cohort         AquacultureStockCohort?     @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   state          AquacultureHoldingState
-  quantity       Decimal? @db.Decimal(14, 2)
-  quantityStatus AquacultureQuantityStatus @default(UNKNOWN)
+  quantity       Decimal?                    @db.Decimal(14, 2)
+  quantityStatus AquacultureQuantityStatus   @default(UNKNOWN)
   stage          String?
   sexComposition Json?
   notes          String?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime                    @default(now())
 
   @@unique([snapshotId, unitId, cohortId])
   @@index([unitId, snapshotId])
@@ -675,38 +720,39 @@ model AquacultureHolding {
 }
 
 model AquacultureCycle {
-  id            String      @id @default(cuid())
-  unitId        String
-  unit          AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
-  name          String
-  species       String      @default("Catfish")
-  startedAt     DateTime
-  endedAt       DateTime?
-  status        CycleStatus @default(ACTIVE)
-  broodstockRef String?
+  id             String                    @id @default(cuid())
+  unitId         String
+  unit           AquacultureUnit           @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  name           String
+  species        String                    @default("Catfish")
+  startedAt      DateTime
+  endedAt        DateTime?
+  status         CycleStatus               @default(ACTIVE)
+  broodstockRef  String?
   targetQuantity Int?
-  notes         String?
-  createdAt     DateTime    @default(now())
-  cohorts       FishCohort[]
-  observations  AquacultureObservation[]
-  incidents     AquacultureIncident[]
-  inspections   AquacultureInspection[]
-  feedingEvents AquacultureFeedingEvent[]
-  treatments    AquacultureTreatment[]
+  notes          String?
+  createdAt      DateTime                  @default(now())
+  cohorts        FishCohort[]
+  observations   AquacultureObservation[]
+  incidents      AquacultureIncident[]
+  inspections    AquacultureInspection[]
+  feedingEvents  AquacultureFeedingEvent[]
+  treatments     AquacultureTreatment[]
+  harvests       HarvestRecord[]
 }
 
 model FishCohort {
-  id              String   @id @default(cuid())
+  id              String                     @id @default(cuid())
   cycleId         String
-  cycle           AquacultureCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  cycle           AquacultureCycle           @relation(fields: [cycleId], references: [id], onDelete: Cascade)
   label           String
   quantity        Int
   currentQuantity Int
-  avgWeightG      Decimal? @db.Decimal(8, 2)
-  stage           String   @default("JUVENILE")
-  stockedAt       DateTime @default(now())
+  avgWeightG      Decimal?                   @db.Decimal(8, 2)
+  stage           String                     @default("JUVENILE")
+  stockedAt       DateTime                   @default(now())
   notes           String?
-  createdAt       DateTime @default(now())
+  createdAt       DateTime                   @default(now())
   mortality       MortalityRecord[]
   observations    AquacultureObservation[]
   orderItems      OrderItem[]
@@ -720,60 +766,60 @@ model FishCohort {
 }
 
 model MortalityRecord {
-  id          String     @id @default(cuid())
-  cohortId    String
-  cohort      FishCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  id           String                 @id @default(cuid())
+  cohortId     String
+  cohort       FishCohort             @relation(fields: [cohortId], references: [id], onDelete: Cascade)
   inspectionId String?
-  inspection  AquacultureInspection? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
-  quantity    Int
-  occurredAt  DateTime
-  cause       String?
+  inspection   AquacultureInspection? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
+  quantity     Int
+  occurredAt   DateTime
+  cause        String?
   recordedById String
-  createdAt   DateTime   @default(now())
+  createdAt    DateTime               @default(now())
 
   @@index([cohortId, occurredAt])
   @@index([inspectionId])
 }
 
 model AquacultureObservation {
-  id             String          @id @default(cuid())
-  unitId         String
-  unit           AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
-  cycleId        String?
-  cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
-  cohortId       String?
-  cohort         FishCohort?     @relation(fields: [cohortId], references: [id], onDelete: SetNull)
-  kind           ObservationKind @default(WATER_CHECK)
-  observedAt     DateTime
-  waterTempC     Decimal?        @db.Decimal(5, 2)
-  ph             Decimal?        @db.Decimal(4, 2)
-  dissolvedOxygen Decimal?       @db.Decimal(5, 2)
-  pumpRunning    Boolean?
-  powerAvailable Boolean?
-  notes          String?
-  recordedById   String
-  createdAt      DateTime        @default(now())
+  id              String            @id @default(cuid())
+  unitId          String
+  unit            AquacultureUnit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  cycleId         String?
+  cycle           AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cohortId        String?
+  cohort          FishCohort?       @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  kind            ObservationKind   @default(WATER_CHECK)
+  observedAt      DateTime
+  waterTempC      Decimal?          @db.Decimal(5, 2)
+  ph              Decimal?          @db.Decimal(4, 2)
+  dissolvedOxygen Decimal?          @db.Decimal(5, 2)
+  pumpRunning     Boolean?
+  powerAvailable  Boolean?
+  notes           String?
+  recordedById    String
+  createdAt       DateTime          @default(now())
 
   @@index([unitId, observedAt])
 }
 
 model AquacultureIncident {
-  id              String         @id @default(cuid())
+  id              String                 @id @default(cuid())
   unitId          String
-  unit            AquacultureUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  unit            AquacultureUnit        @relation(fields: [unitId], references: [id], onDelete: Cascade)
   cycleId         String?
-  cycle           AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cycle           AquacultureCycle?      @relation(fields: [cycleId], references: [id], onDelete: SetNull)
   cohortId        String?
-  cohort          FishCohort?    @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  cohort          FishCohort?            @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   type            IncidentType
   startedAt       DateTime
   description     String
-  status          IncidentStatus @default(OPEN)
+  status          IncidentStatus         @default(OPEN)
   resolvedAt      DateTime?
   resolutionNotes String?
   reportedById    String
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
   evidence        Media[]
   treatments      AquacultureTreatment[]
 
@@ -800,19 +846,19 @@ model AquacultureCohortRecount {
 }
 
 model AquacultureInspection {
-  id             String           @id @default(cuid())
+  id             String            @id @default(cuid())
   unitId         String
-  unit           AquacultureUnit  @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  unit           AquacultureUnit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
   cycleId        String?
   cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
   cohortId       String?
-  cohort         FishCohort?      @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  cohort         FishCohort?       @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   inspectedAt    DateTime
   mortalityCount Int
   notes          String?
   recordedById   String
-  idempotencyKey String?          @unique
-  createdAt      DateTime         @default(now())
+  idempotencyKey String?           @unique
+  createdAt      DateTime          @default(now())
   mortalities    MortalityRecord[]
 
   @@index([unitId, inspectedAt])
@@ -820,43 +866,43 @@ model AquacultureInspection {
 }
 
 model AquacultureFeedingEvent {
-  id             String           @id @default(cuid())
+  id             String            @id @default(cuid())
   unitId         String
-  unit           AquacultureUnit  @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  unit           AquacultureUnit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
   cycleId        String?
   cycle          AquacultureCycle? @relation(fields: [cycleId], references: [id], onDelete: SetNull)
   cohortId       String?
-  cohort         FishCohort?      @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  cohort         FishCohort?       @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   fedAt          DateTime
   feedType       String
-  quantity       Decimal          @db.Decimal(12, 3)
+  quantity       Decimal           @db.Decimal(12, 3)
   quantityUnit   String
   status         FeedingStatus
   reason         String?
   notes          String?
   recordedById   String
-  idempotencyKey String?          @unique
-  createdAt      DateTime         @default(now())
+  idempotencyKey String?           @unique
+  createdAt      DateTime          @default(now())
 
   @@index([unitId, fedAt])
   @@index([cohortId, fedAt])
 }
 
 model AquacultureTreatment {
-  id                String             @id @default(cuid())
+  id                String               @id @default(cuid())
   unitId            String
-  unit              AquacultureUnit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  unit              AquacultureUnit      @relation(fields: [unitId], references: [id], onDelete: Cascade)
   cycleId           String?
-  cycle             AquacultureCycle?  @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  cycle             AquacultureCycle?    @relation(fields: [cycleId], references: [id], onDelete: SetNull)
   cohortId          String?
-  cohort            FishCohort?        @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  cohort            FishCohort?          @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   incidentId        String?
   incident          AquacultureIncident? @relation(fields: [incidentId], references: [id], onDelete: SetNull)
   name              String
   activeIngredient  String?
-  doseAmount        Decimal?           @db.Decimal(12, 3)
+  doseAmount        Decimal?             @db.Decimal(12, 3)
   doseUnit          String?
-  concentration     Decimal?           @db.Decimal(12, 3)
+  concentration     Decimal?             @db.Decimal(12, 3)
   concentrationUnit String?
   applicationMethod String?
   startedAt         DateTime
@@ -866,8 +912,8 @@ model AquacultureTreatment {
   reason            String
   notes             String?
   recordedById      String
-  idempotencyKey    String?            @unique
-  createdAt         DateTime           @default(now())
+  idempotencyKey    String?              @unique
+  createdAt         DateTime             @default(now())
 
   @@index([unitId, startedAt])
   @@index([cohortId, startedAt])
@@ -875,10 +921,10 @@ model AquacultureTreatment {
 }
 
 model HistoricalImportBatch {
-  id             String                     @id @default(cuid())
+  id             String                           @id @default(cuid())
   sourcePackage  String
-  sourceChecksum String                     @unique
-  status         HistoricalImportStatus     @default(PREVIEWED)
+  sourceChecksum String                           @unique
+  status         HistoricalImportStatus           @default(PREVIEWED)
   sourceFiles    Json
   counts         Json
   recordCount    Int
@@ -887,7 +933,7 @@ model HistoricalImportBatch {
   approvedAt     DateTime?
   executedById   String?
   executedAt     DateTime?
-  createdAt      DateTime                   @default(now())
+  createdAt      DateTime                         @default(now())
   items          HistoricalImportItem[]
   records        HistoricalReconstructionRecord[]
 
@@ -895,9 +941,9 @@ model HistoricalImportBatch {
 }
 
 model HistoricalImportItem {
-  id                        String                        @id @default(cuid())
+  id                        String                         @id @default(cuid())
   batchId                   String
-  batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  batch                     HistoricalImportBatch          @relation(fields: [batchId], references: [id], onDelete: Cascade)
   reconId                   String
   sourceFile                String?
   sourceRow                 Int?
@@ -916,7 +962,7 @@ model HistoricalImportItem {
   missingFields             Json
   conflicts                 Json
   sourceData                Json
-  createdAt                 DateTime                      @default(now())
+  createdAt                 DateTime                       @default(now())
 
   @@unique([batchId, reconId])
   @@index([batchId, classification])
@@ -926,9 +972,9 @@ model HistoricalImportItem {
 }
 
 model HistoricalReconstructionRecord {
-  id                        String                        @id @default(cuid())
+  id                        String                         @id @default(cuid())
   batchId                   String
-  batch                     HistoricalImportBatch         @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  batch                     HistoricalImportBatch          @relation(fields: [batchId], references: [id], onDelete: Restrict)
   reconId                   String
   sourceFile                String?
   sourceRow                 Int?
@@ -937,7 +983,7 @@ model HistoricalReconstructionRecord {
   dataset                   String
   recordType                String
   classification            HistoricalImportClassification
-  importKey                 String                        @unique
+  importKey                 String                         @unique
   potentialDestination      String?
   humanConfirmationRequired Boolean
   sourceClass               String
@@ -950,7 +996,7 @@ model HistoricalReconstructionRecord {
   promotedEntityType        String?
   promotedEntityId          String?
   importedById              String?
-  importedAt                DateTime                      @default(now())
+  importedAt                DateTime                       @default(now())
 
   @@unique([batchId, reconId])
   @@index([batchId, dataset])
@@ -960,41 +1006,42 @@ model HistoricalReconstructionRecord {
 }
 
 model Supplier {
-  id          String   @id @default(cuid())
-  name        String
-  contactName String?
-  phone       String?
-  email       String?
-  notes       String?
-  createdAt   DateTime @default(now())
-  ingredients Ingredient[]
+  id           String               @id @default(cuid())
+  name         String
+  contactName  String?
+  phone        String?
+  email        String?
+  notes        String?
+  createdAt    DateTime             @default(now())
+  ingredients  Ingredient[]
   transactions Transaction[]
+  engagements  SupplierEngagement[]
 }
 
 model Ingredient {
-  id           String   @id @default(cuid())
-  name         String   @unique
-  unit         String   @default("kg")
-  reorderLevel Decimal? @db.Decimal(12, 3)
+  id           String            @id @default(cuid())
+  name         String            @unique
+  unit         String            @default("kg")
+  reorderLevel Decimal?          @db.Decimal(12, 3)
   supplierId   String?
-  supplier     Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  supplier     Supplier?         @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   notes        String?
-  createdAt    DateTime @default(now())
+  createdAt    DateTime          @default(now())
   recipeItems  RecipeItem[]
   batchItems   BatchIngredient[]
   movements    StockMovement[]
 }
 
 model Recipe {
-  id          String   @id @default(cuid())
+  id          String            @id @default(cuid())
   name        String
-  version     Int      @default(1)
+  version     Int               @default(1)
   species     String?
-  isActive    Boolean  @default(true)
+  isActive    Boolean           @default(true)
   notes       String?
   createdById String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
   items       RecipeItem[]
   batches     ProductionBatch[]
 
@@ -1014,24 +1061,24 @@ model RecipeItem {
 }
 
 model ProductionBatch {
-  id                String        @id @default(cuid())
+  id                String            @id @default(cuid())
   divisionId        String
-  division          Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  division          Division          @relation(fields: [divisionId], references: [id], onDelete: Restrict)
   recipeId          String?
-  recipe            Recipe?       @relation(fields: [recipeId], references: [id], onDelete: SetNull)
-  batchCode         String        @unique
-  plannedAt         DateTime      @default(now())
+  recipe            Recipe?           @relation(fields: [recipeId], references: [id], onDelete: SetNull)
+  batchCode         String            @unique
+  plannedAt         DateTime          @default(now())
   producedAt        DateTime?
-  status            BatchStatus   @default(PLANNED)
-  outputKg          Decimal?      @db.Decimal(12, 3)
+  status            BatchStatus       @default(PLANNED)
+  outputKg          Decimal?          @db.Decimal(12, 3)
   bagCount          Int?
-  bagWeightKg       Decimal?      @db.Decimal(8, 3)
+  bagWeightKg       Decimal?          @db.Decimal(8, 3)
   responsibleUserId String
-  user              User          @relation(fields: [responsibleUserId], references: [id], onDelete: Restrict)
+  user              User              @relation(fields: [responsibleUserId], references: [id], onDelete: Restrict)
   qualityResult     QualityResult?
   qualityNotes      String?
   notes             String?
-  createdAt         DateTime      @default(now())
+  createdAt         DateTime          @default(now())
   items             BatchIngredient[]
   qualityRecords    QualityRecord[]
 
@@ -1049,28 +1096,28 @@ model BatchIngredient {
 }
 
 model QualityRecord {
-  id           String          @id @default(cuid())
-  batchId      String
-  batch        ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  inspectedAt  DateTime
-  result       QualityResult
-  moisture     Decimal?        @db.Decimal(5, 2)
-  notes        String?
+  id            String          @id @default(cuid())
+  batchId       String
+  batch         ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  inspectedAt   DateTime
+  result        QualityResult
+  moisture      Decimal?        @db.Decimal(5, 2)
+  notes         String?
   inspectedById String
-  createdAt    DateTime        @default(now())
+  createdAt     DateTime        @default(now())
 }
 
 model FinishedGood {
-  id          String        @id @default(cuid())
-  productId   String?       @unique
-  product     Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
-  name        String
-  unit        String        @default("kg")
-  divisionId  String?
-  reorderLevel Decimal?     @db.Decimal(12, 3)
-  notes       String?
-  createdAt   DateTime      @default(now())
-  movements   StockMovement[]
+  id           String          @id @default(cuid())
+  productId    String?         @unique
+  product      Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  name         String
+  unit         String          @default("kg")
+  divisionId   String?
+  reorderLevel Decimal?        @db.Decimal(12, 3)
+  notes        String?
+  createdAt    DateTime        @default(now())
+  movements    StockMovement[]
 }
 
 model StockMovement {
@@ -1097,74 +1144,82 @@ model StockMovement {
 }
 
 model Customer {
-  id          String   @id @default(cuid())
-  name        String
-  phone       String?
-  email       String?
-  address     String?
-  notes       String?
-  createdById String?
-  createdAt   DateTime @default(now())
-  orders      Order[]
+  id           String        @id @default(cuid())
+  /// Nullable because an existing row may have no order or transaction from
+  /// which its organisation can be derived. Such a row is *unattributed*, not
+  /// owned by whichever organisation happens to be first, and no read path
+  /// returns it.
+  orgId        String?
+  org          Organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  name         String
+  phone        String?
+  email        String?
+  address      String?
+  notes        String?
+  createdById  String?
+  createdAt    DateTime      @default(now())
+  orders       Order[]
   transactions Transaction[]
+
+  @@index([orgId])
 }
 
 model Product {
-  id             String          @id @default(cuid())
-  divisionId     String?
-  division       Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
-  name           String
-  sku            String?         @unique
-  category       ProductCategory @default(OTHER)
-  unit           String          @default("unit")
-  price          Decimal         @db.Decimal(12, 2)
-  isActive       Boolean         @default(true)
-  trackStock     Boolean         @default(false)
-  finishedGood   FinishedGood?
-  notes          String?
-  createdAt      DateTime        @default(now())
-  orderItems     OrderItem[]
+  id           String          @id @default(cuid())
+  divisionId   String?
+  division     Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  name         String
+  sku          String?         @unique
+  category     ProductCategory @default(OTHER)
+  unit         String          @default("unit")
+  price        Decimal         @db.Decimal(12, 2)
+  isActive     Boolean         @default(true)
+  trackStock   Boolean         @default(false)
+  finishedGood FinishedGood?
+  notes        String?
+  createdAt    DateTime        @default(now())
+  orderItems   OrderItem[]
 
   @@index([category, isActive])
 }
 
 model Order {
-  id          String      @id @default(cuid())
-  orderNumber String      @unique
-  customerId  String
-  customer    Customer    @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  divisionId  String
-  division    Division    @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  status      OrderStatus @default(ENQUIRY)
-  placedAt    DateTime    @default(now())
-  notes       String?
-  totalAmount Decimal     @default(0) @db.Decimal(12, 2)
-  amountPaid  Decimal     @default(0) @db.Decimal(12, 2)
-  createdById String
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
-  items       OrderItem[]
-  payments    Payment[]
-  deliveries  Delivery[]
+  id           String        @id @default(cuid())
+  orderNumber  String        @unique
+  customerId   String
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  divisionId   String
+  division     Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  status       OrderStatus   @default(ENQUIRY)
+  placedAt     DateTime      @default(now())
+  notes        String?
+  totalAmount  Decimal       @default(0) @db.Decimal(12, 2)
+  amountPaid   Decimal       @default(0) @db.Decimal(12, 2)
+  createdById  String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  items        OrderItem[]
+  payments     Payment[]
+  deliveries   Delivery[]
   transactions Transaction[]
 
   @@index([divisionId, status])
 }
 
 model OrderItem {
-  id          String   @id @default(cuid())
+  id          String      @id @default(cuid())
   orderId     String
-  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId   String?
-  product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  product     Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
   animalId    String?
-  animal      Animal?  @relation(fields: [animalId], references: [id], onDelete: SetNull)
+  animal      Animal?     @relation(fields: [animalId], references: [id], onDelete: SetNull)
   cohortId    String?
   cohort      FishCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   description String
-  quantity    Decimal  @db.Decimal(12, 3)
-  unitPrice   Decimal  @db.Decimal(12, 2)
-  lineTotal   Decimal  @db.Decimal(12, 2)
+  quantity    Decimal     @db.Decimal(12, 3)
+  unitPrice   Decimal     @db.Decimal(12, 2)
+  lineTotal   Decimal     @db.Decimal(12, 2)
 }
 
 model Payment {
@@ -1193,83 +1248,83 @@ model Delivery {
 }
 
 model FinancialAccount {
-  id        String   @id @default(cuid())
-  name      String
-  kind      String   @default("BUSINESS")
-  currency  String   @default("NGN")
-  notes     String?
-  createdAt DateTime @default(now())
+  id           String        @id @default(cuid())
+  name         String
+  kind         String        @default("BUSINESS")
+  currency     String        @default("NGN")
+  notes        String?
+  createdAt    DateTime      @default(now())
   transactions Transaction[]
 
   @@unique([name, kind])
 }
 
 model FinancialCategory {
-  id       String          @id @default(cuid())
-  name     String
-  type     TransactionType
-  isActive Boolean         @default(true)
+  id           String          @id @default(cuid())
+  name         String
+  type         TransactionType
+  isActive     Boolean         @default(true)
   transactions Transaction[]
 
   @@unique([name, type])
 }
 
 model Transaction {
-  id                   String          @id @default(cuid())
-  accountId            String
-  account              FinancialAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  categoryId           String?
-  category             FinancialCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  divisionId           String?
-  division             Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
-  type                 TransactionType
-  amount               Decimal         @db.Decimal(12, 2)
-  currency             String          @default("NGN")
-  occurredAt           DateTime
-  method               PaymentMethod   @default(CASH)
-  description          String
-  customerId           String?
-  customer             Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  supplierId           String?
-  supplier             Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  orderId              String?
-  order                Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  reviewStatus         ReviewStatus    @default(RECORDED)
-  recordedById         String
-  recordedBy           User            @relation(fields: [recordedById], references: [id], onDelete: Restrict)
-  reversesTransactionId String?        @unique
-  reverses             Transaction?    @relation("Reversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
-  reversedBy           Transaction?    @relation("Reversal")
-  createdAt            DateTime        @default(now())
-  evidence             Media[]
+  id                    String             @id @default(cuid())
+  accountId             String
+  account               FinancialAccount   @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  categoryId            String?
+  category              FinancialCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  divisionId            String?
+  division              Division?          @relation(fields: [divisionId], references: [id], onDelete: SetNull)
+  type                  TransactionType
+  amount                Decimal            @db.Decimal(12, 2)
+  currency              String             @default("NGN")
+  occurredAt            DateTime
+  method                PaymentMethod      @default(CASH)
+  description           String
+  customerId            String?
+  customer              Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId            String?
+  supplier              Supplier?          @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  orderId               String?
+  order                 Order?             @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  reviewStatus          ReviewStatus       @default(RECORDED)
+  recordedById          String
+  recordedBy            User               @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  reversesTransactionId String?            @unique
+  reverses              Transaction?       @relation("Reversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
+  reversedBy            Transaction?       @relation("Reversal")
+  createdAt             DateTime           @default(now())
+  evidence              Media[]
 
   @@index([divisionId, occurredAt])
   @@index([type, occurredAt])
 }
 
 model DailyReport {
-  id                 String       @id @default(cuid())
-  divisionId         String
-  division           Division     @relation(fields: [divisionId], references: [id], onDelete: Restrict)
-  locationId         String?
-  location           Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  authorId           String
-  author             User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
-  reportDate         DateTime
-  workCompleted      String?
-  productionNotes    String?
-  births             Int?
-  mortality          Int?
-  healthIssues       String?
+  id                  String       @id @default(cuid())
+  divisionId          String
+  division            Division     @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId          String?
+  location            Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  authorId            String
+  author              User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  reportDate          DateTime
+  workCompleted       String?
+  productionNotes     String?
+  births              Int?
+  mortality           Int?
+  healthIssues        String?
   waterPowerIncidents String?
-  ordersDeliveries   String?
-  suppliesRequired   String?
+  ordersDeliveries    String?
+  suppliesRequired    String?
   outstandingProblems String?
-  notes              String?
-  status             ReportStatus @default(SUBMITTED)
-  submittedAt        DateTime     @default(now())
-  createdAt          DateTime     @default(now())
-  media              Media[]
+  notes               String?
+  status              ReportStatus @default(SUBMITTED)
+  submittedAt         DateTime     @default(now())
+  createdAt           DateTime     @default(now())
+  media               Media[]
 
   @@index([divisionId, reportDate])
   @@index([authorId, reportDate])
@@ -1289,6 +1344,37 @@ model Task {
   completedAt  DateTime?
 }
 
+/// A harvest is a production record. `quantity` is nullable on purpose: a harvest
+/// observed but not measured is `UNKNOWN`, and must never be stored as 0.
+model HarvestRecord {
+  id             String                @id @default(cuid())
+  divisionId     String
+  division       Division              @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  locationId     String?
+  location       Location?             @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  cycleId        String?
+  cycle          AquacultureCycle?     @relation(fields: [cycleId], references: [id], onDelete: SetNull)
+  product        String
+  harvestedAt    DateTime
+  quantity       Decimal?              @db.Decimal(14, 2)
+  quantityUnit   String?
+  quantityStatus HarvestQuantityStatus @default(UNKNOWN)
+  provenance     HarvestProvenance
+  verification   VerificationStatus    @default(PENDING)
+  sourceRef      String?
+  notes          String?
+  recordedById   String?
+  recordedBy     User?                 @relation("HarvestRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  decidedById    String?
+  decidedBy      User?                 @relation("HarvestDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedAt      DateTime?
+  createdAt      DateTime              @default(now())
+
+  @@index([divisionId, harvestedAt])
+  @@index([cycleId])
+  @@index([provenance, verification])
+}
+
 model AuditEvent {
   id         String   @id @default(cuid())
   actorId    String?
@@ -1302,4 +1388,268 @@ model AuditEvent {
 
   @@index([entityType, entityId])
   @@index([createdAt])
+}
+
+/// An inventory item is a thing the farm holds, counts and issues: consumables,
+/// spares, packaging, tools, produce held for sale. It carries **no quantity
+/// column** on purpose — stock is a ledger, so a correction is a new movement
+/// rather than an overwrite that erases what was recorded before it.
+///
+/// `reorderLevel` is nullable because "no reorder policy" is not a policy of zero.
+model InventoryItem {
+  id                 String              @id @default(cuid())
+  divisionId         String
+  division           Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  sku                String?
+  name               String
+  category           String?
+  unit               String
+  reorderLevel       Decimal?            @db.Decimal(14, 3)
+  notes              String?
+  createdAt          DateTime            @default(now())
+  movements          InventoryMovement[]
+  purchaseOrderLines PurchaseOrderLine[]
+
+  @@unique([divisionId, sku])
+  @@index([divisionId, name])
+}
+
+/// The only way stock changes. `quantity` is a positive magnitude and `kind`
+/// carries the sign, so a movement cannot be a negative receipt in one report and
+/// a positive issue in another. `unit` is stored rather than read back through the
+/// item so a later re-denomination of the item cannot retroactively re-unit history.
+model InventoryMovement {
+  id                  String                @id @default(cuid())
+  itemId              String
+  item                InventoryItem         @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  kind                InventoryMovementKind
+  quantity            Decimal               @db.Decimal(14, 3)
+  unit                String
+  occurredAt          DateTime
+  provenance          InventoryProvenance
+  verification        VerificationStatus    @default(PENDING)
+  sourceRef           String?
+  notes               String?
+  recordedById        String?
+  decidedById         String?
+  decidedAt           DateTime?
+  createdAt           DateTime              @default(now())
+  purchaseOrderLineId String?
+  purchaseOrderLine   PurchaseOrderLine?    @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
+
+  @@index([itemId, occurredAt])
+  @@index([provenance, verification])
+  @@index([purchaseOrderLineId])
+}
+
+/// Procurement (directive domain 8).
+///
+/// `Supplier` records the party itself and carries no tenant — it predates the
+/// organisational model and the feed mill shares it. What is tenant-scoped is the
+/// *relationship*: an engagement belongs to one division, names the account
+/// reference and payment terms, and is the only thing a purchase order may hang
+/// from. Suspending an engagement stops new orders without deleting history.
+model SupplierEngagement {
+  id               String          @id @default(cuid())
+  divisionId       String
+  division         Division        @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  supplierId       String
+  supplier         Supplier        @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  accountRef       String?
+  paymentTermsDays Int?
+  isActive         Boolean         @default(true)
+  suspendedAt      DateTime?
+  suspendedReason  String?
+  notes            String?
+  createdAt        DateTime        @default(now())
+  purchaseOrders   PurchaseOrder[]
+
+  @@unique([divisionId, supplierId])
+  @@index([divisionId, isActive])
+}
+
+enum PurchaseOrderStatus {
+  PLANNED
+  PENDING
+  APPROVED
+  REJECTED
+  ABORTED
+  COMPLETED
+}
+
+/// A purchase order is a commitment to buy, not a cost: nothing is booked here.
+/// `currency` is server-owned from the organisation, so no exchange rate is ever
+/// assumed. Received quantities are derived from the inventory ledger rather than
+/// stored, so the order and the stock cannot disagree.
+model PurchaseOrder {
+  id             String              @id @default(cuid())
+  divisionId     String
+  division       Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  engagementId   String
+  engagement     SupplierEngagement  @relation(fields: [engagementId], references: [id], onDelete: Restrict)
+  reference      String
+  status         PurchaseOrderStatus @default(PLANNED)
+  currency       String
+  expectedAt     DateTime?
+  notes          String?
+  requestedById  String?
+  submittedAt    DateTime?
+  decidedById    String?
+  decidedAt      DateTime?
+  decisionReason String?
+  createdAt      DateTime            @default(now())
+  lines          PurchaseOrderLine[]
+
+  @@unique([divisionId, reference])
+  @@index([divisionId, status])
+}
+
+model PurchaseOrderLine {
+  id              String              @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder       @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId String?
+  inventoryItem   InventoryItem?      @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  description     String
+  quantity        Decimal             @db.Decimal(14, 3)
+  unit            String
+  unitPrice       Decimal             @db.Decimal(14, 2)
+  notes           String?
+  movements       InventoryMovement[]
+
+  @@index([purchaseOrderId])
+}
+
+/// Directive D3 item 14 requires AI-assisted capture to be *assisted*: the model's output is a
+/// proposal addressed to a human, never a record. These enums exist so the distinction is
+/// representable rather than a convention in prose.
+enum AICaptureSourceKind {
+  TEXT_NOTE
+  PHOTO_OCR
+  DOCUMENT
+  CONVERSATION
+}
+
+/// A run that produced nothing is still evidence. `PROVIDER_NOT_CONFIGURED` is the state of a
+/// deployment with no capture provider, and it is recorded rather than thrown away.
+enum AICaptureOutcome {
+  PROPOSED
+  NO_SUGGESTIONS
+  PROVIDER_FAILED
+  PROVIDER_NOT_CONFIGURED
+}
+
+enum AICaptureConfidence {
+  HIGH
+  MEDIUM
+  LOW
+  UNKNOWN
+}
+
+/// `UNCLASSIFIED` is a first-class outcome: a proposer that does not know what it read must be
+/// able to say so instead of guessing a destination.
+enum AICaptureSuggestionKind {
+  FEED_STOCK_NOTE
+  MORTALITY_NOTE
+  HARVEST_NOTE
+  MAINTENANCE_NOTE
+  FINANCE_NOTE
+  OBSERVATION
+  UNCLASSIFIED
+}
+
+enum AICaptureReviewState {
+  PENDING
+  ACCEPTED
+  EDITED_AND_ACCEPTED
+  REJECTED
+}
+
+/// Deliberately separate from `HarvestProvenance` and `InventoryProvenance`: a payload that says
+/// "harvest provenance" about a knowledge record would be a category error the types forbid.
+enum KnowledgeProvenance {
+  PRIMARY_HUMAN_RECORDED
+  AI_ASSISTED_HUMAN_CONFIRMED
+}
+
+/// One capture attempt: what was read, who asked, which provider answered, and what came back.
+model AICaptureRun {
+  id              String                @id @default(cuid())
+  divisionId      String
+  division        Division              @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  sourceKind      AICaptureSourceKind
+  sourceRef       String?
+  rawText         String
+  requestedById   String?
+  requestedBy     User?                 @relation("CaptureRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  providerName    String
+  providerModel   String?
+  providerState   String
+  outcome         AICaptureOutcome
+  failureReason   String?
+  suggestionCount Int                   @default(0)
+  createdAt       DateTime              @default(now())
+  suggestions     AICaptureSuggestion[]
+
+  @@index([divisionId, createdAt])
+  @@index([outcome])
+}
+
+/// A proposal. It is not operational data: nothing else in the product reads it except the review
+/// surface, and no operational table is ever written from it without a human decision row.
+model AICaptureSuggestion {
+  id                 String                  @id @default(cuid())
+  runId              String
+  run                AICaptureRun            @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ordinal            Int
+  kind               AICaptureSuggestionKind
+  title              String
+  detail             String
+  evidenceQuote      String
+  confidence         AICaptureConfidence
+  confidenceBasis    String
+  fields             Json
+  unknownFields      String[]
+  reviewState        AICaptureReviewState    @default(PENDING)
+  reviewedById       String?
+  reviewedBy         User?                   @relation("CaptureReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt         DateTime?
+  reviewNote         String?
+  resolution         Json?
+  knowledgeCaptureId String?                 @unique
+  knowledgeCapture   KnowledgeCapture?       @relation(fields: [knowledgeCaptureId], references: [id], onDelete: SetNull)
+  createdAt          DateTime                @default(now())
+
+  @@unique([runId, ordinal])
+  @@index([reviewState])
+}
+
+/// The operational record. It exists only because a human confirmed it, and it stores the
+/// provenance that makes that visible: which model proposed it, what the human resolved, and
+/// which values remain unknown (stored `null`, never `0`).
+model KnowledgeCapture {
+  id               String               @id @default(cuid())
+  divisionId       String
+  division         Division             @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  title            String
+  detail           String
+  provenance       KnowledgeProvenance
+  verification     VerificationStatus   @default(VERIFIED)
+  confidence       AICaptureConfidence
+  confidenceBasis  String?
+  evidenceQuote    String?
+  fields           Json
+  unknownFields    String[]
+  subjectType      String?
+  subjectId        String?
+  sourceRunId      String?
+  sourceSuggestion AICaptureSuggestion?
+  confirmedById    String?
+  confirmedBy      User?                @relation("CaptureConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedAt      DateTime             @default(now())
+  createdAt        DateTime             @default(now())
+
+  @@index([divisionId, confirmedAt])
+  @@index([provenance, verification])
+  @@index([subjectType, subjectId])
 }

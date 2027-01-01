@@ -1,0 +1,10 @@
+### control: control-02-evidence-need-not-be-traceable
+planted in: src/lib/ai-capture/proposal.ts
+✖ a proposal citing evidence that is not in the source text is refused (2.37151ms)
+✖ one untrustworthy proposal refuses the whole response, not just itself (0.27546ms)
+ℹ tests 30
+ℹ pass 28
+ℹ fail 2
+✖ failing tests:
+✖ a proposal citing evidence that is not in the source text is refused (2.37151ms)
+✖ one untrustworthy proposal refuses the whole response, not just itself (0.27546ms)

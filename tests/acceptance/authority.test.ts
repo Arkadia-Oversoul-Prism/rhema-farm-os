@@ -16,9 +16,9 @@ import {
 } from "../../src/lib/permissions";
 import { divisionScope, hasOrgWideAccess } from "../../src/lib/access";
 
-const coo: Actor = { id: "u-coo", name: "Chief of Operations", role: "OPERATIONS_MANAGER", canAccessRecipes: false, canAccessFinance: false };
-const admin: Actor = { id: "u-admin", name: "Administrator", role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
-const executive: Actor = { id: "u-exec", name: "Executive", role: "EXECUTIVE", canAccessRecipes: false, canAccessFinance: false };
+const coo: Actor = { id: "u-coo", orgId: "org-1", name: "Chief of Operations", role: "OPERATIONS_MANAGER", canAccessRecipes: false, canAccessFinance: false };
+const admin: Actor = { id: "u-admin", orgId: "org-1", name: "Administrator", role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+const executive: Actor = { id: "u-exec", orgId: "org-1", name: "Executive", role: "EXECUTIVE", canAccessRecipes: false, canAccessFinance: false };
 
 const PROBED_CAPABILITIES: Capability[] = [
   "ops:read",
@@ -58,9 +58,13 @@ test("the Chief of Operations role is an operations role, not a single-division 
   assert.deepEqual(divisionScope(["division-a", "division-b"]), { divisionId: { in: ["division-a", "division-b"] } });
 });
 
-test("division scope fails closed and org-wide scope is explicit", () => {
-  assert.deepEqual(divisionScope(null), {});
+test("division scope is always a concrete list, and an empty list stays empty", () => {
+  // Superseded pin: this test used to assert `divisionScope(null) === {}`, i.e. that a null scope
+  // meant "no filter". That sentinel was the cross-organisation hole: `visibleDivisionIds` returned
+  // null for an org-wide role and every caller then queried unfiltered. The scope is now a list of
+  // concrete division ids, so "everything" is expressed as those ids and can never mean "unfiltered".
   assert.deepEqual(divisionScope([]), { divisionId: { in: [] } });
+  assert.deepEqual(divisionScope(["d1"]), { divisionId: { in: ["d1"] } });
   assert.equal(hasOrgWideAccess(admin), true);
   assert.equal(hasOrgWideAccess(executive), true);
 });

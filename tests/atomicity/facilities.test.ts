@@ -82,9 +82,10 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, orgId: adminUser.orgId, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
   manager = {
     id: managerUser.id,
+    orgId: managerUser.orgId,
     name: managerUser.name,
     role: "OPERATIONS_MANAGER",
     canAccessRecipes: false,
@@ -92,6 +93,7 @@ before(async () => {
   };
   executive = {
     id: executiveUser.id,
+    orgId: executiveUser.orgId,
     name: executiveUser.name,
     role: "EXECUTIVE",
     canAccessRecipes: false,

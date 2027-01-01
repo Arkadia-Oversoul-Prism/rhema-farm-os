@@ -23,8 +23,11 @@ export const customerInput = z.object({
 export async function createCustomer(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record customers.");
   const data = customerInput.parse(input);
+  // The tenant is taken from the authenticated actor, never from the payload:
+  // `customerInput` has no `orgId` key, so a caller that supplies one is
+  // ignored rather than believed.
   return withAudit(
-    (tx) => tx.customer.create({ data: { ...data, createdById: actor.id } }),
+    (tx) => tx.customer.create({ data: { ...data, orgId: actor.orgId, createdById: actor.id } }),
     (customer) => ({
       actorId: actor.id,
       action: "customer.create",
@@ -38,7 +41,12 @@ export async function createCustomer(actor: Actor, input: unknown) {
 export async function listCustomers(actor: Actor, search?: string) {
   if (!hasCapability(actor, "sales:read")) throw new ApiError(403, "You are not allowed to view customers.");
   return prisma.customer.findMany({
-    where: search ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { phone: { contains: search } }] } : {},
+    where: {
+      orgId: actor.orgId,
+      ...(search
+        ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { phone: { contains: search } }] }
+        : {})
+    },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: { _count: { select: { orders: true } } }
@@ -130,7 +138,13 @@ export async function createOrder(actor: Actor, input: unknown) {
   if (!hasCapability(actor, "sales:write")) throw new ApiError(403, "You are not allowed to record orders.");
   const data = orderInput.parse(input);
   await assertDivisionAccess(actor, data.divisionId, "WRITE");
-  requireFound(await prisma.customer.findUnique({ where: { id: data.customerId } }), "Customer not found.");
+  // A customer from another organisation is concealed as absent, exactly like a
+  // division from another organisation: the refusal must not confirm that the
+  // id exists somewhere else.
+  requireFound(
+    await prisma.customer.findFirst({ where: { id: data.customerId, orgId: actor.orgId } }),
+    "Customer not found."
+  );
 
   const status = data.status ?? "ENQUIRY";
   type PreparedLine = {

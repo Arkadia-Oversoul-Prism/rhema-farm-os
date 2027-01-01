@@ -1,7 +1,7 @@
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { hasCapability, type Actor } from "../permissions";
-import { assertDivisionAccess, divisionScope, visibleDivisionIds } from "../access";
+import { assertDivisionAccess, divisionScope, visibleDivisionIds, withOrgWideRows } from "../access";
 import { sumByKind, toNumber } from "./common";
 
 function daysAgo(days: number): Date {
@@ -20,7 +20,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
   const [divisions, animalsBySpecies, animalsByStatus, groups, units, activeCycles, cohorts, openIncidents, reports, unreviewedReports, tasks, pendingAssets, churchAssets, recentOrders] =
     await Promise.all([
       prisma.division.findMany({
-        where: { isActive: true, ...(divisionId ? { id: divisionId } : ids === null ? {} : { id: { in: ids } }) },
+        where: { isActive: true, ...(divisionId ? { id: divisionId } : { id: { in: ids } }) },
         orderBy: { name: "asc" },
         select: { id: true, name: true, code: true }
       }),
@@ -28,7 +28,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       prisma.animal.groupBy({ by: ["status"], where: scope, _count: { _all: true } }),
       prisma.animalGroup.findMany({ where: scope, select: { label: true, species: true, count: true, availableForSale: true, division: { select: { name: true } } } }),
       prisma.aquacultureUnit.findMany({ where: scope, select: { id: true, name: true, type: true, division: { select: { name: true } } } }),
-      prisma.aquacultureCycle.count({ where: { status: "ACTIVE", ...(divisionId ? { unit: { divisionId } } : ids === null ? {} : { unit: { divisionId: { in: ids } } }) } }),
+      prisma.aquacultureCycle.count({ where: { status: "ACTIVE", ...(divisionId ? { unit: { divisionId } } : { unit: { divisionId: { in: ids } } }) } }),
       prisma.fishCohort.findMany({
         // Current stock means cohorts inside a cycle that is still running. Historical,
         // planned, completed and aborted cycles keep their balances but never count as
@@ -37,11 +37,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
           cycle: {
             status: "ACTIVE",
             endedAt: null,
-            ...(divisionId
-              ? { unit: { divisionId } }
-              : ids === null
-                ? {}
-                : { unit: { divisionId: { in: ids } } })
+            ...(divisionId ? { unit: { divisionId } } : { unit: { divisionId: { in: ids } } })
           }
         },
         select: {
@@ -54,7 +50,7 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       prisma.aquacultureIncident.findMany({
         where: {
           status: { not: "RESOLVED" },
-          ...(divisionId ? { unit: { divisionId } } : ids === null ? {} : { unit: { divisionId: { in: ids } } })
+          ...(divisionId ? { unit: { divisionId } } : { unit: { divisionId: { in: ids } } })
         },
         orderBy: { startedAt: "asc" },
         take: 10,
@@ -68,8 +64,12 @@ export async function operationalSummary(actor: Actor, divisionId?: string) {
       }),
       prisma.dailyReport.count({ where: { ...scope, status: "SUBMITTED" } }),
       prisma.task.findMany({ where: { ...scope, status: { in: ["OPEN", "IN_PROGRESS"] } }, orderBy: { dueAt: "asc" }, take: 10 }),
-      prisma.asset.count({ where: { ...scope, verificationStatus: "PENDING" } }),
-      prisma.asset.count({ where: { ...scope, ownerType: "CHURCH" } }),
+      prisma.asset.count({
+        where: { ...(divisionId ? { divisionId } : withOrgWideRows(ids)), verificationStatus: "PENDING" }
+      }),
+      prisma.asset.count({
+        where: { ...(divisionId ? { divisionId } : withOrgWideRows(ids)), ownerType: "CHURCH" }
+      }),
       prisma.order.findMany({
         where: {
           ...scope,

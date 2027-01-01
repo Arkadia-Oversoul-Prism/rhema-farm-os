@@ -127,8 +127,13 @@ export function describe(spec: EvidenceSpec): string {
 const E2E = "tests/e2e/workflows.test.mjs";
 
 /**
- * The fifteen domains the directive requires of Farm OS, in its order, with the state measured at
- * `241ae03c` (pulse 06's audit, re-derived here from evidence rather than copied).
+ * The fifteen domains the directive requires of Farm OS, in its order.
+ *
+ * The declared state is the floor measured at `3fccbad`, re-derived from evidence at that
+ * revision rather than carried forward: the facilities register (PR #11) had closed domain 2
+ * while this table still declared it ABSENT with a gap nobody could action, domain 11
+ * (production and harvest records) had no primary-source record at all, and domain 7
+ * (inventory and stock) had no item register outside feed ingredients and assets.
  */
 export const FARM_DOMAINS: DomainClaim[] = [
   {
@@ -145,16 +150,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 2,
     title: "Land, facilities and infrastructure",
-    state: "ABSENT",
+    state: "PRESENT",
     requires: {
       models: ["FacilityMaintenance"],
       routes: ["facilities"],
       tests: ["tests/atomicity/facilities.test.ts"]
     },
-    gap: [
-      "No typed facility register, hierarchy, extent, condition or maintenance history",
-      "`Location` carries only a name and a free-text kind"
-    ]
+    gap: []
   },
   {
     id: 3,
@@ -203,24 +205,24 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 7,
     title: "Inventory and stock",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["StockMovement", "Ingredient", "InventoryItem"],
+      models: ["StockMovement", "Ingredient", "InventoryItem", "InventoryMovement"],
       routes: ["feed/stock-movements", "feed/ingredients/stock", "inventory"],
-      tests: [E2E]
+      tests: ["tests/atomicity/inventory.test.ts", "tests/unit/inventory-stock.test.ts"]
     },
-    gap: ["No general item or warehouse ledger; stock exists only for feed ingredients and assets"]
+    gap: []
   },
   {
     id: 8,
     title: "Procurement and suppliers",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["Supplier", "PurchaseOrder"],
       routes: ["feed/suppliers", "procurement/purchase-orders"],
-      tests: [E2E]
+      tests: ["tests/atomicity/procurement.test.ts", "tests/unit/procurement-derivation.test.ts"]
     },
-    gap: ["No purchase order, supplier invoice or procurement approval workflow"]
+    gap: []
   },
   {
     id: 9,
@@ -247,13 +249,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 11,
     title: "Production and harvest records",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["AquacultureCycle", "HarvestRecord"],
-      routes: ["aquaculture/cycles"],
-      tests: [E2E]
+      routes: ["aquaculture/cycles", "harvests"],
+      tests: ["tests/atomicity/harvests.test.ts", "tests/unit/harvest-records.test.ts"]
     },
-    gap: ["No harvest record model; harvest appears only in the historical-import mapping"]
+    gap: []
   },
   {
     id: 12,
@@ -280,13 +282,22 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 14,
     title: "AI-assisted knowledge capture with human verification",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["HistoricalImportItem", "AICaptureSuggestion"],
-      routes: ["historical-import/batches/[id]/approve"],
-      tests: ["tests/unit/historical-import-classification.test.ts"]
+      models: ["HistoricalImportItem", "AICaptureSuggestion", "AICaptureRun", "KnowledgeCapture"],
+      routes: [
+        "historical-import/batches/[id]/approve",
+        "ai-capture/runs",
+        "ai-capture/suggestions/[id]/review",
+        "knowledge-captures"
+      ],
+      tests: [
+        "tests/unit/historical-import-classification.test.ts",
+        "tests/unit/ai-capture-proposal.test.ts",
+        "tests/atomicity/ai-capture.test.ts"
+      ]
     },
-    gap: ["Human-verified import half exists; no model or provider integration in `src/`, so AI-assist is absent"]
+    gap: []
   },
   {
     id: 15,

@@ -52,8 +52,12 @@ test("every domain measures at or above its declared floor", () => {
 test("the measured tally is reported and no domain regressed below the audit baseline", () => {
   const counts = tally(FARM_DOMAINS, corpus);
   assert.equal(counts.PRESENT + counts.PARTIAL + counts.ABSENT, 15);
-  assert.ok(counts.PRESENT >= 7, `PRESENT domains fell to ${counts.PRESENT}; the pulse-06 audit measured 7`);
-  assert.ok(counts.ABSENT <= 1, `ABSENT domains grew to ${counts.ABSENT}; the audit measured 1`);
+  // Floors measured at `3fccbad`: 10 PRESENT / 5 PARTIAL / 0 ABSENT, 11 PRESENT once domain 8
+  // (procurement) closed, and 12 once domain 14 (AI-assisted capture with human verification)
+  // closed. A floor, not an equality, so completing another domain is a pass rather than a
+  // test failure.
+  assert.ok(counts.PRESENT >= 12, `PRESENT domains fell to ${counts.PRESENT}; the audit measured 12`);
+  assert.ok(counts.ABSENT <= 0, `ABSENT domains grew to ${counts.ABSENT}; the audit measured 0`);
 });
 
 test("a PRESENT domain resolves every declared item; a domain with no evidence resolves none", () => {
@@ -107,9 +111,19 @@ test("negative control: removing real evidence regresses a PRESENT domain and is
 });
 
 test("positive control: a declared gap closes without a false failure when evidence arrives", () => {
-  const facilities = FARM_DOMAINS.find((domain) => domain.id === 2);
-  assert.ok(facilities);
-  assert.equal(facilities.state, "ABSENT");
+  // The claim is synthetic on purpose. Pinning a live domain's declared state here would mean
+  // closing that domain's gap reddens the control that exists to prove closing a gap is safe.
+  const withGap: DomainClaim = {
+    id: 97,
+    title: "synthetic domain with real evidence names",
+    state: "ABSENT",
+    requires: {
+      models: ["FacilityMaintenance"],
+      routes: ["facilities"],
+      tests: ["tests/atomicity/facilities.test.ts"]
+    },
+    gap: ["synthetic gap"]
+  };
 
   const improved = withCorpus({
     models: new Set([...corpus.models, "FacilityMaintenance"]),
@@ -117,10 +131,10 @@ test("positive control: a declared gap closes without a false failure when evide
     testExists: (path) => path === "tests/atomicity/facilities.test.ts" || corpus.testExists(path)
   });
 
-  assert.equal(measure(facilities, improved).measured, "PRESENT");
+  assert.equal(measure(withGap, improved).measured, "PRESENT");
   // Improvement is a pass: the floor is a minimum, not an equality. The stale gap is prose, not a gate.
   assert.deepEqual(
-    findings([facilities], improved).filter((problem) => /measures/.test(problem)),
+    findings([withGap], improved).filter((problem) => /measures/.test(problem)),
     []
   );
 });

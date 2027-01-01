@@ -189,7 +189,7 @@ export async function listAssets(actor: Actor, filter: unknown = {}) {
   if (data.divisionId) await assertDivisionAccess(actor, data.divisionId, "READ");
   return prisma.asset.findMany({
     where: {
-      ...(data.divisionId ? { divisionId: data.divisionId } : divisionScope(ids)),
+      ...(data.divisionId ? { divisionId: data.divisionId } : withOrgWideRows(ids)),
       ...(data.ownerType ? { ownerType: data.ownerType } : {}),
       ...(data.verificationStatus ? { verificationStatus: data.verificationStatus } : {}),
       ...(data.search ? { name: { contains: data.search, mode: "insensitive" } } : {})
