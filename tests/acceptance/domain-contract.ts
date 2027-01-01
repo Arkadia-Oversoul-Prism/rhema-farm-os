@@ -183,13 +183,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 5,
     title: "Canine operations",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["Breed", "Litter", "PedigreeCertificate"],
-      routes: ["animals"],
-      tests: [E2E]
+      models: ["Breed", "Litter", "AnimalCertificate"],
+      routes: ["animals", "animals/[id]/certificates", "animals/[id]/certificates/[certificateId]/verify", "animals/[id]/canine-profile"],
+      tests: [E2E, "tests/unit/canine-certificates.test.ts", "tests/atomicity/canine-certificates.test.ts"]
     },
-    gap: ["No pedigree, certification or training records; only species, breeding and movement"]
+    gap: []
   },
   {
     id: 6,
@@ -227,13 +227,28 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 9,
     title: "Workforce and operational responsibilities",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["User", "DivisionAccess", "Task", "Shift"],
-      routes: ["tasks", "users", "shifts"],
-      tests: ["tests/unit/permissions.test.ts"]
+      models: [
+        "User",
+        "DivisionAccess",
+        "Task",
+        "Shift",
+        "ShiftAssignment",
+        "Competency",
+        "WorkerCompetency",
+        "TrainingRecord",
+        "OperationalResponsibility"
+      ],
+      routes: ["tasks", "users", "shifts", "roster", "competencies", "training-records", "responsibilities"],
+      tests: [
+        "tests/unit/permissions.test.ts",
+        "tests/unit/workforce-rules.test.ts",
+        "tests/acceptance/workforce-authority.test.ts",
+        "tests/atomicity/workforce.test.ts"
+      ]
     },
-    gap: ["No shifts, roster, competencies or training records; access grants and tasks only"]
+    gap: []
   },
   {
     id: 10,
@@ -271,13 +286,13 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 13,
     title: "Reporting and forecasting",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
       models: ["DailyReport", "Forecast"],
-      routes: ["daily-reports", "summary"],
-      tests: [E2E]
+      routes: ["daily-reports", "summary", "forecasts"],
+      tests: [E2E, "tests/unit/forecast-rules.test.ts", "tests/atomicity/forecasts.test.ts"]
     },
-    gap: ["Daily reports and summaries only; no forecast path at all"]
+    gap: []
   },
   {
     id: 14,

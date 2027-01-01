@@ -1598,3 +1598,59 @@ test("O. record ownership: a non-org-wide actor cannot create an ownerless recor
   assert.equal(orgWideStock.status, 201, JSON.stringify(orgWideStock.data));
   assert.equal(orgWideStock.data.divisionId, null);
 });
+
+test("P. workforce: a roster is staffed by invitation and confirmation, and an unstated headcount stays unknown", async () => {
+  const rabbitry = division("RAB");
+
+  const competency = await admin.json("POST", "/api/competencies", {
+    name: "E2E Egg grading",
+    description: "Grades and packs table eggs",
+    requiresEvidence: false
+  });
+  assert.equal(competency.status, 201, JSON.stringify(competency.data));
+
+  const shift = await admin.json("POST", "/api/shifts", {
+    divisionId: rabbitry.id,
+    title: "E2E grading shift",
+    startsAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 32 * 60 * 60 * 1000).toISOString(),
+    requiredHeadcount: 1,
+    requirements: [{ competencyId: competency.data.id, mandatory: true }]
+  });
+  assert.equal(shift.status, 201, JSON.stringify(shift.data));
+  assert.equal(shift.data.coverage.state, "UNFILLED");
+
+  const roster = await admin.json("GET", `/api/roster?divisionId=${rabbitry.id}`);
+  assert.equal(roster.status, 200);
+  assert.ok(roster.data.shifts.some((row) => row.id === shift.data.id));
+
+  // The worker confirms their own invitation over HTTP, then the requirement is graded as met.
+  const assignment = await admin.json("POST", `/api/shifts/${shift.data.id}/assignments`, {
+    userId: (await admin.json("GET", "/api/users")).data.find((user) => user.name === MANAGER.name).id,
+    role: "Grading"
+  });
+  assert.equal(assignment.status, 201, JSON.stringify(assignment.data));
+  assert.equal(assignment.data.competency.verdict, "INCOMPLETE");
+
+  const assessed = await admin.json("POST", `/api/competencies/${competency.data.id}/assess`, {
+    userId: assignment.data.userId
+  });
+  assert.equal(assessed.status, 201, JSON.stringify(assessed.data));
+  assert.equal(assessed.data.effectiveState, "ASSESSED");
+
+  const graded = await admin.json("GET", `/api/shifts/${shift.data.id}/assignments`);
+  assert.equal(graded.status, 200);
+  assert.equal(graded.data[0].competency.verdict, "VERIFIED");
+  // An invitation is still not cover until the person says yes.
+  assert.equal(graded.data[0].status, "INVITED");
+
+  const unknownShift = await admin.json("POST", "/api/shifts", {
+    divisionId: rabbitry.id,
+    title: "E2E unstated requirement",
+    startsAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 56 * 60 * 60 * 1000).toISOString()
+  });
+  assert.equal(unknownShift.status, 201, JSON.stringify(unknownShift.data));
+  assert.equal(unknownShift.data.coverage.state, "UNKNOWN");
+  assert.equal(unknownShift.data.coverage.required, null);
+});
