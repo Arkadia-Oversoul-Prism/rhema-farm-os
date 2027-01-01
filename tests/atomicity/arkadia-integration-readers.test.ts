@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { assertSafeDatabaseUrl } from "../../src/lib/db/safety.mjs";
 import { prisma } from "../../src/lib/db";
 import { discover, type ArkadiaPlatformPort } from "../../src/lib/integration/arkadia/discovery";
 import { prismaFarmReadPort } from "../../src/lib/integration/arkadia/repository";
@@ -83,11 +84,12 @@ async function ensureSchema() {
     `SELECT to_regclass('public."Organisation"') IS NOT NULL AS "present"`
   );
   if (row?.present) return;
+  assertSafeDatabaseUrl(process.env.DATABASE_URL);
   execFileSync("npx", ["prisma", "migrate", "deploy"], { env: process.env, stdio: "pipe" });
 }
 
 before(async () => {
-  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
+  assertSafeDatabaseUrl(process.env.DATABASE_URL);
   await ensureSchema();
   await prisma.organisation.create({ data: { id: ORG, name: `Rhema Farms ${tag}` } });
   await prisma.division.createMany({

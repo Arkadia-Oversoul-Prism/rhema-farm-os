@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { hash } from "argon2";
+import { assertSafeDatabaseUrl } from "../src/lib/db/safety.mjs";
 
 const prisma = new PrismaClient();
 
@@ -10,6 +11,7 @@ function required(name: string): string {
 }
 
 async function main() {
+  assertSafeDatabaseUrl(process.env.DATABASE_URL);
   const adminEmail = required("SEED_ADMIN_EMAIL").toLowerCase();
   const adminPassword = required("SEED_ADMIN_PASSWORD");
   const managerEmail = required("SEED_MANAGER_EMAIL").toLowerCase();
