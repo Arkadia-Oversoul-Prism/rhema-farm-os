@@ -227,13 +227,28 @@ export const FARM_DOMAINS: DomainClaim[] = [
   {
     id: 9,
     title: "Workforce and operational responsibilities",
-    state: "PARTIAL",
+    state: "PRESENT",
     requires: {
-      models: ["User", "DivisionAccess", "Task", "Shift"],
-      routes: ["tasks", "users", "shifts"],
-      tests: ["tests/unit/permissions.test.ts"]
+      models: [
+        "User",
+        "DivisionAccess",
+        "Task",
+        "Shift",
+        "ShiftAssignment",
+        "Competency",
+        "WorkerCompetency",
+        "TrainingRecord",
+        "OperationalResponsibility"
+      ],
+      routes: ["tasks", "users", "shifts", "roster", "competencies", "training-records", "responsibilities"],
+      tests: [
+        "tests/unit/permissions.test.ts",
+        "tests/unit/workforce-rules.test.ts",
+        "tests/acceptance/workforce-authority.test.ts",
+        "tests/atomicity/workforce.test.ts"
+      ]
     },
-    gap: ["No shifts, roster, competencies or training records; access grants and tasks only"]
+    gap: []
   },
   {
     id: 10,

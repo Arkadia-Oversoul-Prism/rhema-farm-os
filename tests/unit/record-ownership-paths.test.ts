@@ -33,6 +33,10 @@ const STRUCTURALLY_OWNED: Record<string, string> = {
     "batchInput.divisionId is z.string().min(1) — required — and assertDivisionAccess ran on it.",
   "media.ts::createMedia":
     "Guards the ownerless case itself with a stricter rule than the shared resolver — no division requires org:manage — so routing it through resolveRecordDivision would widen access for an org-wide role that lacks that capability.",
+  "workforce.ts::createCompetency":
+    "Competency is an organisation-level definition: orgId is always set. A division-scoped definition requires MANAGE on that division and an organisation-wide one requires user:manage — stricter than the shared resolver's org-wide access — so routing it through resolveRecordDivision would widen access.",
+  "workforce.ts::assignResponsibility":
+    "OperationalResponsibility.orgId is a required column and owns the row; divisionId is null exactly when scope is ORGANISATION. Recording either scope requires user:manage, which is stricter than the shared resolver, so the resolver would widen an organisation-authority act.",
   "feed.ts::completeBatch":
     "batch.divisionId is a required column read from the production batch the actor was authorised against."
 };
