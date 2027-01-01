@@ -2,12 +2,7 @@ import { z } from "zod";
 import { prisma } from "../db";
 import { ApiError } from "../errors";
 import { withAudit } from "../audit";
-import {
-  assertDivisionAccess,
-  hasOrgWideAccess,
-  resolveRecordDivision,
-  visibleDivisionIds
-} from "../access";
+import { assertDivisionAccess, hasOrgWideAccess, resolveRecordDivision, visibleDivisionIds } from "../access";
 import { hasCapability, type Actor } from "../permissions";
 import { assertPositive, requireFound, startOfDay, toNumber } from "./common";
 import { parseDate } from "../http";

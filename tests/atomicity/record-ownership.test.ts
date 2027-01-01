@@ -1,6 +1,6 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import { resetTestDatabase } from "../../src/lib/db/safety.mjs";
+import { execFileSync } from "node:child_process";
 import { prisma } from "../../src/lib/db";
 import * as assets from "../../src/lib/services/assets";
 import * as finance from "../../src/lib/services/finance";
@@ -36,7 +36,10 @@ function refusal(operation: () => Promise<unknown>): Promise<unknown> {
 
 before(async () => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the atomicity tests.");
-  resetTestDatabase(process.env.DATABASE_URL);
+  execFileSync("npx", ["prisma", "migrate", "reset", "--force", "--skip-generate", "--skip-seed"], {
+    env: process.env,
+    stdio: "pipe"
+  });
 
   const org = await prisma.organisation.create({ data: { name: "Ownership Test Farm", currency: "NGN" } });
   const one = await prisma.division.create({ data: { orgId: org.id, name: "Poultry", code: "P1" } });
@@ -69,10 +72,9 @@ before(async () => {
     }
   });
 
-  admin = { id: adminUser.id, orgId: org.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
+  admin = { id: adminUser.id, name: adminUser.name, role: "ADMIN", canAccessRecipes: true, canAccessFinance: true };
   manager = {
     id: managerUser.id,
-    orgId: org.id,
     name: managerUser.name,
     role: "OPERATIONS_MANAGER",
     canAccessRecipes: false,

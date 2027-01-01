@@ -19,7 +19,7 @@ import { ApiError } from "../../src/lib/errors";
 const ROLES: Role[] = ["ADMIN", "EXECUTIVE", "OPERATIONS_MANAGER", "MARKETING"];
 
 function actor(role: Role, overrides: Partial<Actor> = {}): Actor {
-  return { id: "u1", orgId: "org-1", name: "Test", role, canAccessRecipes: false, canAccessFinance: false, ...overrides };
+  return { id: "u1", name: "Test", role, canAccessRecipes: false, canAccessFinance: false, ...overrides };
 }
 
 /** The capabilities that gate an operation which can create an ownerless record. */
