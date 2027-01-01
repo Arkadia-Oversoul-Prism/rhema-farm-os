@@ -38,3 +38,27 @@ export function divisionScope(ids: string[] | null): { divisionId?: { in: string
   if (ids === null) return {};
   return { divisionId: { in: ids } };
 }
+
+/**
+ * Resolves the division a new operational record must be stamped with.
+ *
+ * `divisionId` is nullable on several operational models, and every creation
+ * site used to authorise it only when it was supplied, so an actor without
+ * organisation-wide access could omit it and write an unattributable row. An
+ * organisation-level record is legitimate for an org-wide role; for anyone else
+ * it is a record no division can guard, so creation fails closed.
+ */
+export async function resolveRecordDivision(
+  actor: Actor,
+  divisionId: string | null | undefined,
+  level: DivisionLevel = "WRITE"
+): Promise<string | null> {
+  if (divisionId) {
+    await assertDivisionAccess(actor, divisionId, level);
+    return divisionId;
+  }
+  if (!hasOrgWideAccess(actor)) {
+    throw new ApiError(403, "This record would belong to no division, and only an organisation-wide role can create one.");
+  }
+  return null;
+}
