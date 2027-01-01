@@ -284,6 +284,8 @@ model Division {
   stockMovements        StockMovement[]
   harvests              HarvestRecord[]
   inventoryItems        InventoryItem[]
+  supplierEngagements   SupplierEngagement[]
+  purchaseOrders        PurchaseOrder[]
 
   @@unique([orgId, code])
 }
@@ -1007,6 +1009,7 @@ model Supplier {
   createdAt    DateTime      @default(now())
   ingredients  Ingredient[]
   transactions Transaction[]
+  engagements  SupplierEngagement[]
 }
 
 model Ingredient {
@@ -1391,6 +1394,7 @@ model InventoryItem {
   notes        String?
   createdAt    DateTime            @default(now())
   movements    InventoryMovement[]
+  purchaseOrderLines PurchaseOrderLine[]
 
   @@unique([divisionId, sku])
   @@index([divisionId, name])
@@ -1416,7 +1420,88 @@ model InventoryMovement {
   decidedById  String?
   decidedAt    DateTime?
   createdAt    DateTime              @default(now())
+  purchaseOrderLineId String?
+  purchaseOrderLine   PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
 
   @@index([itemId, occurredAt])
   @@index([provenance, verification])
+  @@index([purchaseOrderLineId])
+}
+
+/// Procurement (directive domain 8).
+///
+/// `Supplier` records the party itself and carries no tenant — it predates the
+/// organisational model and the feed mill shares it. What is tenant-scoped is the
+/// *relationship*: an engagement belongs to one division, names the account
+/// reference and payment terms, and is the only thing a purchase order may hang
+/// from. Suspending an engagement stops new orders without deleting history.
+model SupplierEngagement {
+  id               String        @id @default(cuid())
+  divisionId       String
+  division         Division      @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  supplierId       String
+  supplier         Supplier      @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  accountRef       String?
+  paymentTermsDays Int?
+  isActive         Boolean       @default(true)
+  suspendedAt      DateTime?
+  suspendedReason  String?
+  notes            String?
+  createdAt        DateTime      @default(now())
+  purchaseOrders   PurchaseOrder[]
+
+  @@unique([divisionId, supplierId])
+  @@index([divisionId, isActive])
+}
+
+enum PurchaseOrderStatus {
+  PLANNED
+  PENDING
+  APPROVED
+  REJECTED
+  ABORTED
+  COMPLETED
+}
+
+/// A purchase order is a commitment to buy, not a cost: nothing is booked here.
+/// `currency` is server-owned from the organisation, so no exchange rate is ever
+/// assumed. Received quantities are derived from the inventory ledger rather than
+/// stored, so the order and the stock cannot disagree.
+model PurchaseOrder {
+  id             String              @id @default(cuid())
+  divisionId     String
+  division       Division            @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  engagementId   String
+  engagement     SupplierEngagement  @relation(fields: [engagementId], references: [id], onDelete: Restrict)
+  reference      String
+  status         PurchaseOrderStatus @default(PLANNED)
+  currency       String
+  expectedAt     DateTime?
+  notes          String?
+  requestedById  String?
+  submittedAt    DateTime?
+  decidedById    String?
+  decidedAt      DateTime?
+  decisionReason String?
+  createdAt      DateTime            @default(now())
+  lines          PurchaseOrderLine[]
+
+  @@unique([divisionId, reference])
+  @@index([divisionId, status])
+}
+
+model PurchaseOrderLine {
+  id              String            @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder     @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId String?
+  inventoryItem   InventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  description     String
+  quantity        Decimal           @db.Decimal(14, 3)
+  unit            String
+  unitPrice       Decimal           @db.Decimal(14, 2)
+  notes           String?
+  movements       InventoryMovement[]
+
+  @@index([purchaseOrderId])
 }
