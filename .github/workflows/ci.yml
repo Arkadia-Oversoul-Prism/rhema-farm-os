@@ -35,5 +35,56 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+      # CI never built this application, so nothing proved the artefact compiles
+      # and nothing proved a served artefact could name the commit it was built
+      # from. Two servers are started deliberately: the first with no revision
+      # configured (absence must be *reported* over HTTP, not crashed on or
+      # invented), the second with the commit GitHub checked out, injected through
+      # the same variable a Render deployment supplies.
+      - name: Build the application
+        run: npm run build
+
+      - name: Verify the revision probe over HTTP (absent, then exact commit)
+        run: |
+          set -euo pipefail
+
+          # The two runs must not share a port. `npm start` spawns a child, so
+          # killing the npm wrapper leaves the server alive; a second run on the
+          # same port would then be answered by the *first* process and report the
+          # wrong identity. This was measured, not imagined: the first version of
+          # this step talked to a stale server. Distinct ports and the real server
+          # binary (one PID that can be killed and observed) remove the ambiguity.
+          serve() {
+            local port="$1"
+            node node_modules/next/dist/bin/next start -p "${port}" \
+              > "/tmp/farm-server-${port}.log" 2>&1 &
+            SERVER_PID=$!
+            for _ in $(seq 1 60); do
+              if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
+                echo "The server exited before answering on port ${port}" >&2
+                cat "/tmp/farm-server-${port}.log" >&2
+                return 1
+              fi
+              if curl -fsS -o /dev/null "http://127.0.0.1:${port}/api/version"; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo "The server never answered /api/version on port ${port}" >&2
+            cat "/tmp/farm-server-${port}.log" >&2
+            return 1
+          }
+
+          unset RENDER_GIT_COMMIT
+          serve 3000
+          APP_URL=http://127.0.0.1:3000 node scripts/verify-revision-probe.mjs --expect-absent
+          kill "${SERVER_PID}" || true
+
+          export RENDER_GIT_COMMIT="${{ github.sha }}"
+          serve 3001
+          APP_URL=http://127.0.0.1:3001 EXPECTED_REVISION="${{ github.sha }}" \
+            node scripts/verify-revision-probe.mjs
+          kill "${SERVER_PID}" || true
+
       - name: Directive acceptance suite (domain contract, provenance, authority)
         run: npm run test:acceptance
